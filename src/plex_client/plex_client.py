@@ -3,6 +3,11 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+# Plex metadata type to list for trashed items, by library section type.
+# Trash is tracked on playable items (movies and episodes), never on shows or seasons.
+TRASH_ITEM_TYPES = {'movie': 1, 'show': 4}
+TRASH_PAGE_SIZE = 200
+
 
 class PlexClient:
     def __init__(self, base_url, token, timeout=10, max_retries=3):
@@ -44,43 +49,73 @@ class PlexClient:
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
 
-    def get_library_sections(self):
-        """Get all library sections from Plex server.
-        
-        Returns:
-            dict: Dictionary mapping section titles to their keys.
-            
+    def _get_section_directories(self):
+        """Fetch the raw library section list (``Directory`` entries) from Plex.
+
         Raises:
             requests.exceptions.RequestException: If the HTTP request fails.
         """
         url = f"{self.base_url}/library/sections"
+        response = self.session.get(url, headers=self.headers, timeout=self.timeout)
+        response.raise_for_status()
+        return response.json().get('MediaContainer', {}).get('Directory', [])
+
+    def get_library_sections(self):
+        """Get all library sections from Plex server.
+
+        Returns:
+            dict: Dictionary mapping section titles to their keys.
+
+        Raises:
+            requests.exceptions.RequestException: If the HTTP request fails.
+        """
         try:
-            response = self.session.get(url, headers=self.headers, timeout=self.timeout)
-            response.raise_for_status()
-            return {section['title']: section['key'] 
-                    for section in response.json().get('MediaContainer', {}).get('Directory', [])}
+            return {section['title']: section['key'] for section in self._get_section_directories()}
         except requests.exceptions.RequestException as e:
             raise requests.exceptions.RequestException(
                 f"Failed to retrieve library sections: {e}"
             ) from e
-    
-    def is_library_section_refreshing(self, section_key):
-        """Check if a specific library section is currently refreshing.
-        
-        Args:
-            section_key: The key identifier for the library section.
-        
+
+    def get_library_section_details(self):
+        """Get key, type, scan state and root folders for every library section.
+
         Returns:
-            bool: True if the section is refreshing, False otherwise.
-            
+            dict: Mapping of section titles to dictionaries with ``key``, ``type``
+            (e.g. ``movie`` or ``show``), ``refreshing`` and ``locations`` (the
+            library root folders as Plex sees them).
+
         Raises:
             requests.exceptions.RequestException: If the HTTP request fails.
         """
-        url = f"{self.base_url}/library/sections"
         try:
-            response = self.session.get(url, headers=self.headers, timeout=self.timeout)
-            response.raise_for_status()
-            directories = response.json().get('MediaContainer', {}).get('Directory', [])
+            return {
+                section['title']: {
+                    'key': section['key'],
+                    'type': section.get('type'),
+                    'refreshing': section.get('refreshing'),
+                    'locations': [loc['path'] for loc in section.get('Location', []) if loc.get('path')],
+                }
+                for section in self._get_section_directories()
+            }
+        except requests.exceptions.RequestException as e:
+            raise requests.exceptions.RequestException(
+                f"Failed to retrieve library section details: {e}"
+            ) from e
+
+    def is_library_section_refreshing(self, section_key):
+        """Check if a specific library section is currently refreshing.
+
+        Args:
+            section_key: The key identifier for the library section.
+
+        Returns:
+            bool: True if the section is refreshing, False otherwise.
+
+        Raises:
+            requests.exceptions.RequestException: If the HTTP request fails.
+        """
+        try:
+            directories = self._get_section_directories()
             directory = next((d for d in directories if d['key'] == section_key), None)
             if directory is None:
                 raise ValueError(f"Library section with key {section_key} not found")
@@ -99,19 +134,80 @@ class PlexClient:
             
         Returns:
             int: Number of items in the library section.
-            
+
         Raises:
             requests.exceptions.RequestException: If the HTTP request fails.
         """
         url = f"{self.base_url}/library/sections/{section_key}/all"
+        # Request an empty page: Plex still reports the full count in totalSize, so the
+        # whole library listing is not downloaded. Plex also warns that listings without
+        # X-Plex-Container-Size will be rejected in a future release.
+        params = {'X-Plex-Container-Start': 0, 'X-Plex-Container-Size': 0}
         try:
-            response = self.session.get(url, headers=self.headers, timeout=self.timeout)
+            response = self.session.get(url, headers=self.headers, params=params, timeout=self.timeout)
             response.raise_for_status()
-            return response.json().get('MediaContainer', {}).get('size', 0)
+            container = response.json().get('MediaContainer', {})
+            return container.get('totalSize', container.get('size', 0))
         except requests.exceptions.RequestException as e:
             raise requests.exceptions.RequestException(
                 f"Failed to retrieve library size for section {section_key}: {e}"
             ) from e
+
+    def get_trashed_items(self, section_key, section_type, page_size=TRASH_PAGE_SIZE):
+        """List the movies or episodes of a section that have media in the Plex trash.
+
+        Each item includes its ``Media``/``Part`` elements and external ``Guid`` tags.
+        A trashed media version carries ``deletedAt``; the item itself carries
+        ``deletedAt`` only when all of its versions are trashed, i.e. when emptying
+        the trash would remove the whole library entry.
+
+        Args:
+            section_key: The key identifier for the library section.
+            section_type: The section type reported by Plex (``movie`` or ``show``).
+            page_size: Number of items requested per page.
+
+        Returns:
+            list[dict]: Raw Plex metadata items.
+
+        Raises:
+            ValueError: If the section type has no trash support, or Plex returned an
+                incomplete listing (callers must not treat that as an empty trash).
+            requests.exceptions.RequestException: If the HTTP request fails.
+        """
+        item_type = TRASH_ITEM_TYPES.get(section_type)
+        if item_type is None:
+            raise ValueError(f"Trash listing is not supported for '{section_type}' libraries")
+        url = f"{self.base_url}/library/sections/{section_key}/all"
+        items = []
+        total = None
+        try:
+            while True:
+                params = {
+                    'type': item_type,
+                    'trash': 1,
+                    'includeGuids': 1,
+                    'X-Plex-Container-Start': len(items),
+                    'X-Plex-Container-Size': page_size,
+                }
+                response = self.session.get(url, headers=self.headers, params=params, timeout=self.timeout)
+                response.raise_for_status()
+                container = response.json().get('MediaContainer', {})
+                if 'totalSize' not in container:
+                    raise ValueError(f"Plex did not report totalSize for the trash listing of section {section_key}")
+                total = int(container['totalSize'])
+                page = container.get('Metadata', [])
+                items.extend(page)
+                if not page or len(items) >= total:
+                    break
+        except requests.exceptions.RequestException as e:
+            raise requests.exceptions.RequestException(
+                f"Failed to list trashed items for section {section_key}: {e}"
+            ) from e
+        if len(items) != total:
+            raise ValueError(
+                f"Incomplete trash listing for section {section_key}: got {len(items)} of {total} items"
+            )
+        return items
 
     def empty_section_trash(self, section_key):
         """Empty the trash for a specific library section.

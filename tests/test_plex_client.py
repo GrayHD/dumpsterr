@@ -600,3 +600,154 @@ class TestPlexClientEdgeCases:
         assert 'Movies & TV' in sections
         assert 'Kids\' Shows' in sections
         assert 'Docs/Educational' in sections
+
+
+class TestGetLibrarySizePaging:
+    """Tests for the paged library size request."""
+
+    @responses.activate
+    def test_requests_empty_page_and_reads_total_size(self):
+        """Library size is read from totalSize of an empty page instead of a full listing."""
+        responses.add(
+            responses.GET,
+            'http://localhost:32400/library/sections/1/all',
+            match=[responses.matchers.query_param_matcher(
+                {'X-Plex-Container-Start': '0', 'X-Plex-Container-Size': '0'})],
+            json={'MediaContainer': {'size': 0, 'totalSize': 4321}},
+            status=200
+        )
+
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+
+        assert client.get_library_size('1') == 4321
+
+
+class TestGetLibrarySectionDetails:
+    """Tests for get_library_section_details method."""
+
+    @responses.activate
+    def test_returns_type_refreshing_and_locations(self):
+        """Section details include type, scan state and root folders."""
+        responses.add(
+            responses.GET,
+            'http://localhost:32400/library/sections',
+            json={'MediaContainer': {'Directory': [
+                {'title': 'Movies', 'key': '1', 'type': 'movie', 'refreshing': False,
+                 'Location': [{'id': 1, 'path': '/data/movies'}, {'id': 2, 'path': '/data/movies-4k'}]},
+                {'title': 'TV Shows', 'key': '2', 'type': 'show', 'refreshing': True},
+            ]}},
+            status=200
+        )
+
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+        details = client.get_library_section_details()
+
+        assert details == {
+            'Movies': {'key': '1', 'type': 'movie', 'refreshing': False,
+                       'locations': ['/data/movies', '/data/movies-4k']},
+            'TV Shows': {'key': '2', 'type': 'show', 'refreshing': True, 'locations': []},
+        }
+
+    @responses.activate
+    def test_http_error(self):
+        """HTTP errors are wrapped in RequestException."""
+        responses.add(responses.GET, 'http://localhost:32400/library/sections', status=500)
+
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token', max_retries=0)
+
+        with pytest.raises(requests.exceptions.RequestException, match='section details'):
+            client.get_library_section_details()
+
+
+class TestGetTrashedItems:
+    """Tests for get_trashed_items method."""
+
+    URL = 'http://localhost:32400/library/sections/1/all'
+
+    @staticmethod
+    def _page(start, size, metadata, total):
+        return {
+            'method': responses.GET,
+            'url': TestGetTrashedItems.URL,
+            'match': [responses.matchers.query_param_matcher({
+                'type': '1', 'trash': '1', 'includeGuids': '1',
+                'X-Plex-Container-Start': str(start), 'X-Plex-Container-Size': str(size)})],
+            'json': {'MediaContainer': {'size': len(metadata), 'totalSize': total, 'Metadata': metadata}},
+            'status': 200,
+        }
+
+    @responses.activate
+    def test_single_page(self):
+        """Trashed movies are returned with the trash filter applied."""
+        items = [{'ratingKey': '10', 'deletedAt': 1700000000}]
+        responses.add(**self._page(0, 200, items, 1))
+
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+
+        assert client.get_trashed_items('1', 'movie') == items
+
+    @responses.activate
+    def test_pages_until_total_size(self):
+        """Large trash listings are fetched page by page."""
+        responses.add(**self._page(0, 2, [{'ratingKey': '1'}, {'ratingKey': '2'}], 3))
+        responses.add(**self._page(2, 2, [{'ratingKey': '3'}], 3))
+
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+        items = client.get_trashed_items('1', 'movie', page_size=2)
+
+        assert [i['ratingKey'] for i in items] == ['1', '2', '3']
+
+    @responses.activate
+    def test_episodes_for_show_sections(self):
+        """Show sections list trashed episodes (type 4)."""
+        responses.add(
+            responses.GET,
+            'http://localhost:32400/library/sections/2/all',
+            match=[responses.matchers.query_param_matcher({
+                'type': '4', 'trash': '1', 'includeGuids': '1',
+                'X-Plex-Container-Start': '0', 'X-Plex-Container-Size': '200'})],
+            json={'MediaContainer': {'size': 0, 'totalSize': 0}},
+            status=200
+        )
+
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+
+        assert client.get_trashed_items('2', 'show') == []
+
+    def test_unsupported_section_type(self):
+        """Music and photo libraries have no trash listing support."""
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+
+        with pytest.raises(ValueError, match='not supported'):
+            client.get_trashed_items('3', 'artist')
+
+    @responses.activate
+    def test_missing_total_size_is_an_error(self):
+        """A listing without totalSize cannot be shown to be complete."""
+        responses.add(responses.GET, self.URL, json={'MediaContainer': {'size': 0}}, status=200)
+
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+
+        with pytest.raises(ValueError, match='totalSize'):
+            client.get_trashed_items('1', 'movie')
+
+    @responses.activate
+    def test_short_listing_is_an_error(self):
+        """Fewer items than totalSize (e.g. trash changed while paging) is reported as incomplete."""
+        responses.add(**self._page(0, 2, [{'ratingKey': '1'}, {'ratingKey': '2'}], 4))
+        responses.add(**self._page(2, 2, [], 4))
+
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+
+        with pytest.raises(ValueError, match='Incomplete'):
+            client.get_trashed_items('1', 'movie', page_size=2)
+
+    @responses.activate
+    def test_http_error(self):
+        """HTTP errors are wrapped in RequestException."""
+        responses.add(responses.GET, self.URL, status=401)
+
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+
+        with pytest.raises(requests.exceptions.RequestException, match='trashed items'):
+            client.get_trashed_items('1', 'movie')
