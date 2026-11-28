@@ -6,15 +6,23 @@ from typing import Optional
 
 # Third-party libraries
 import jsonschema
+import requests
 
 # Custom modules
 import config
 import filesystem
 import plex_client
 from observability import setup_logging, MetricsCollector
+from run_lock import RunLock
 
 DEFAULT_MIN_FILES = 0
 DEFAULT_MIN_THRESHOLD = 90
+
+# Per-library outcomes, recorded in library['status'] by process_library
+STATUS_EMPTIED = 'emptied'
+STATUS_DRY_RUN = 'dry_run'    # every check passed; trash was not emptied because dry_run is on
+STATUS_DEFERRED = 'deferred'  # skipped safely and expected to succeed later (e.g. Plex is scanning)
+STATUS_FAILED = 'failed'
 
 def sum_path_file_counts(paths: list[str], logger: logging.Logger) -> int:
     """Sum the file counts across multiple directories.
@@ -91,31 +99,47 @@ def get_section_file_counts(all_media_info: list[dict], logger: logging.Logger) 
         paths = library['path']
         if isinstance(paths, str):
             paths = [paths]
-        # Validation will be done later in process_library via is_dirs_valid
-        file_counts = sum_path_file_counts(paths, logger)
+        try:
+            file_counts = sum_path_file_counts(paths, logger)
+        except ValueError as e:
+            # Leave this library out; process_library fails it via is_dirs_valid
+            # while the other libraries are still processed.
+            logger.error(f'Could not count files for library "{section_name}": {e}')
+            continue
         section_file_counts[section_name] = file_counts
     return section_file_counts
 
-def process_library(plex: plex_client.PlexClient, library: dict, logger: logging.Logger) -> bool:
+
+def _set_status(library: dict, status: str, reason: Optional[str] = None) -> bool:
+    """Record a library's outcome and return whether it counts as processed successfully."""
+    library['status'] = status
+    library['reason'] = reason
+    return status in (STATUS_EMPTIED, STATUS_DRY_RUN)
+
+def process_library(plex: plex_client.PlexClient, library: dict, logger: logging.Logger, dry_run: bool = False) -> bool:
     """Process a single library: validate and empty trash if checks pass.
     
+    The outcome is also recorded in ``library['status']`` (one of the ``STATUS_*``
+    constants) with an explanation in ``library['reason']``.
+
     Args:
         plex: PlexClient instance.
         library: Library configuration dictionary.
         logger: Logger instance.
+        dry_run: Run every check but do not empty the trash.
         
     Returns:
-        True if successful, False otherwise.
+        True if successful (or would have been, in dry-run mode), False otherwise.
     """
     # All valid directories and are accessible
     if not is_dirs_valid(library['path'], logger):
         logger.error(f'One or more directories for library "{library["name"]}" are invalid or inaccessible.')
-        return False
+        return _set_status(library, STATUS_FAILED, 'Directories are invalid or inaccessible')
     logger.info(f'All directories for library "{library["name"]}" are valid and accessible.')
     # Minimum file counts
     if library.get('file_count', -1) < library.get('min_files', DEFAULT_MIN_FILES):
         logger.error(f'File counts for library "{library["name"]}" are not met (actual {library.get("file_count", -1)}, minimum {library.get("min_files", DEFAULT_MIN_FILES)}).')
-        return False
+        return _set_status(library, STATUS_FAILED, 'Minimum file count not met')
     logger.info(f'File counts for library "{library["name"]}" are met (actual {library.get("file_count", -1)}, minimum {library.get("min_files", DEFAULT_MIN_FILES)}).')
     # Minimum file count thresholds
     expected_media_count = library.get('media_count', 0)
@@ -124,50 +148,91 @@ def process_library(plex: plex_client.PlexClient, library: dict, logger: logging
     actual_percentage = (actual_file_count / expected_media_count * 100) if expected_media_count > 0 else 0
     if actual_percentage < min_threshold:
         logger.error(f'File count thresholds for library "{library["name"]}" are not met (actual {actual_percentage:.2f}%, minimum {min_threshold}%).')
-        return False
+        return _set_status(library, STATUS_FAILED, 'File count threshold not met')
     logger.info(f'File count thresholds for library "{library["name"]}" are met (actual {actual_percentage:.2f}%, minimum {min_threshold}%).')
     section_name = library['name']
     section_key = library['section_key']
     if not section_key:
         logger.error(f'Section "{section_name}" not found in Plex library sections.')
-        return False
+        return _set_status(library, STATUS_FAILED, 'Section not found in Plex')
     is_refreshing = plex.is_library_section_refreshing(section_key)
     if is_refreshing:
         logger.warning(f'Section "{section_name}" is currently refreshing. Skipping trash emptying.')
-        return False
+        return _set_status(library, STATUS_DEFERRED, 'Plex is scanning the library')
+    if dry_run:
+        logger.info(f'Dry run: all validation checks passed for library "{library["name"]}". Trash would be emptied.')
+        return _set_status(library, STATUS_DRY_RUN)
     logger.info(f'All validation checks passed for library "{library["name"]}". Emptying trash...')
     success = plex.empty_section_trash(section_key)
     if success:
         logger.info(f'Successfully emptied trash for section "{section_name}".')
     else:
         logger.error(f'Failed to empty trash for section "{section_name}".')
-        return False
-    return True # Successfully processed library
+        return _set_status(library, STATUS_FAILED, 'Plex did not confirm emptying the trash')
+    return _set_status(library, STATUS_EMPTIED) # Successfully processed library
 
 
-def main(config_data: dict, logger: Optional[logging.Logger] = None, metrics_collector: Optional[MetricsCollector] = None) -> int:
-    """Main function to validate directories and empty Plex trash.
-    
+def run_cleanup(
+    config_data: dict,
+    logger: Optional[logging.Logger] = None,
+    metrics_collector: Optional[MetricsCollector] = None,
+    library_names: Optional[list[str]] = None,
+    trigger: str = 'scheduled',
+    run_details: Optional[dict] = None
+) -> tuple[int, dict[str, dict]]:
+    """Validate and empty trash for configured libraries while holding the run lock.
+
+    Scheduled runs and webhook-triggered runs share the lock, so only one run
+    validates and empties trash at a time.
+
     Args:
         config_data: Configuration dictionary loaded from config file.
         logger: Logger instance for logging messages. If None, uses root logger.
         metrics_collector: Optional metrics collector for observability.
-        
+        library_names: Only process these configured libraries (default: all).
+        trigger: What started the run, recorded in metrics.
+        run_details: Optional extra fields recorded on the metrics run entry.
+
     Returns:
-        Exit code: 0 for success, 1 for partial failures, 2 for complete failure.
+        Tuple of the exit code (0 success, 1 partial failure, 2 complete failure)
+        and a mapping of library names to their ``status`` and ``reason``.
     """
     if logger is None:
         logger = logging.getLogger(__name__)
-    
+    try:
+        with RunLock():
+            return _run_cleanup(config_data, logger, metrics_collector, library_names, trigger, run_details)
+    except TimeoutError as e:
+        logger.error(f'Skipping run: {e}')
+        return 1, {}
+
+
+def _run_cleanup(
+    config_data: dict,
+    logger: logging.Logger,
+    metrics_collector: Optional[MetricsCollector],
+    library_names: Optional[list[str]],
+    trigger: str,
+    run_details: Optional[dict]
+) -> tuple[int, dict[str, dict]]:
+    """Body of run_cleanup, called with the run lock held."""
     if metrics_collector:
-        metrics_collector.start_run()
-    
+        metrics_collector.start_run(trigger, run_details)
+
+    dry_run = bool(config_data.get('settings', {}).get('dry_run', False))
+    if dry_run:
+        logger.warning('Dry run is enabled: all checks run, but trash will not be emptied.')
+
     # Store libraries info for logic checks and persistent storage of data
-    # during the run
-    all_media_info = list(config_data.get('libraries', []))
-    for library in all_media_info:
+    # during the run. Copies keep per-run state (counts, status) out of the
+    # configuration, which a long-running webhook server reuses between runs.
+    for library in config_data.get('libraries', []):
         if isinstance(library['path'], str):
             library['path'] = [library['path']]
+    all_media_info = [
+        dict(library) for library in config_data.get('libraries', [])
+        if library_names is None or library['name'] in library_names
+    ]
     # Check if directories all are accessible and have minimum file counts
     # Exit if validation fails
     plex = plex_client.PlexClient(
@@ -178,35 +243,49 @@ def main(config_data: dict, logger: Optional[logging.Logger] = None, metrics_col
     sections = plex.get_library_sections()
     logger.debug(f'Plex library sections: {sections}')
 
-    # Get media counts for each Plex section
-    section_media_counts = get_section_media_counts(plex, sections, logger)
+    # Get media counts for each configured Plex section
+    configured_sections = {
+        library['name']: sections[library['name']]
+        for library in all_media_info if library['name'] in sections
+    }
+    section_media_counts = get_section_media_counts(plex, configured_sections, logger)
 
     # Get file counts for each configured library path or path array
     section_file_counts = get_section_file_counts(all_media_info, logger)
-    
+
     # Combine section file counts and media counts into all_media_info
     failed_libraries = []
     successful_libraries = []
-    
+    deferred_libraries = []
+    statuses = {}
+
     for library in all_media_info:
         library['file_count'] = section_file_counts.get(library['name'], 0)
         library['media_count'] = section_media_counts.get(library['name'], 0)
         library['section_key'] = sections.get(library['name'])
-        
+
         # Calculate actual percentage for metrics
         expected_media_count = library['media_count']
         actual_file_count = library['file_count']
         actual_percentage = (actual_file_count / expected_media_count * 100) if expected_media_count > 0 else 0
-        
-        success = process_library(plex, library, logger)
-        
-        if success:
+
+        try:
+            success = process_library(plex, library, logger, dry_run=dry_run)
+        except (requests.exceptions.RequestException, ValueError) as e:
+            logger.error(f'Error while processing library "{library["name"]}": {e}')
+            success = _set_status(library, STATUS_FAILED, str(e))
+
+        if library['status'] == STATUS_DEFERRED:
+            logger.warning(f'Library "{library["name"]}" deferred: {library["reason"]}.')
+            deferred_libraries.append(library['name'])
+        elif success:
             logger.info(f'Library "{library["name"]}" processed successfully.')
             successful_libraries.append(library['name'])
         else:
             logger.error(f'Library "{library["name"]}" processing failed.')
             failed_libraries.append(library['name'])
-        
+        statuses[library['name']] = {'status': library['status'], 'reason': library['reason']}
+
         # Record metrics if collector is provided
         if metrics_collector:
             metrics_collector.add_library_result(
@@ -215,30 +294,45 @@ def main(config_data: dict, logger: Optional[logging.Logger] = None, metrics_col
                 file_count=actual_file_count,
                 media_count=expected_media_count,
                 threshold_percentage=actual_percentage,
-                error_message=None if success else "Validation or trash emptying failed"
+                error_message=None if success else library['reason'],
+                status=library['status']
             )
-    
-    # Report final status
+
+    # Report final status. Deferred libraries were skipped safely and are not failures.
     total_libraries = len(all_media_info)
     exit_code = 0
-    
+
     if failed_libraries:
         logger.error(f'Processing completed with errors. Failed: {len(failed_libraries)}/{total_libraries} libraries: {", ".join(failed_libraries)}')
         if successful_libraries:
             logger.info(f'Successfully processed: {", ".join(successful_libraries)}')
-            exit_code = 1  # Partial failure
-        else:
-            exit_code = 2  # Complete failure
+        exit_code = 2 if len(failed_libraries) == total_libraries else 1  # Complete or partial failure
+    elif deferred_libraries:
+        logger.info(f'{len(successful_libraries)}/{total_libraries} libraries processed successfully; deferred: {", ".join(deferred_libraries)}')
     else:
         logger.info(f'All {total_libraries} libraries processed successfully.')
-        exit_code = 0  # Success
-    
+
     # Finalize metrics
     if metrics_collector:
         metrics_collector.end_run(exit_code)
         metrics_collector.save_metrics()
         # Metrics saving is now optional with graceful failure handling
-    
+
+    return exit_code, statuses
+
+
+def main(config_data: dict, logger: Optional[logging.Logger] = None, metrics_collector: Optional[MetricsCollector] = None) -> int:
+    """Main function to validate directories and empty Plex trash.
+
+    Args:
+        config_data: Configuration dictionary loaded from config file.
+        logger: Logger instance for logging messages. If None, uses root logger.
+        metrics_collector: Optional metrics collector for observability.
+
+    Returns:
+        Exit code: 0 for success, 1 for partial failures, 2 for complete failure.
+    """
+    exit_code, _ = run_cleanup(config_data, logger, metrics_collector)
     return exit_code
 
 

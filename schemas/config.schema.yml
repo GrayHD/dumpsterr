@@ -48,5 +48,9 @@ properties:
           - ERROR
           - CRITICAL
         default: INFO
+      dry_run:
+        type: boolean
+        description: Run every validation check and log what would happen, but never empty the trash
+        default: false
     additionalProperties: false
 additionalProperties: false

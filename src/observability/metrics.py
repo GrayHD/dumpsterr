@@ -23,15 +23,25 @@ class MetricsCollector:
             'end_time': None,
             'duration_seconds': None,
             'exit_code': None,
+            'trigger': None,
             'libraries_total': 0,
             'libraries_successful': 0,
             'libraries_failed': 0,
+            'libraries_deferred': 0,
             'library_details': []
         }
-    
-    def start_run(self) -> None:
-        """Mark the start of a processing run."""
+
+    def start_run(self, trigger: str = 'scheduled', details: Optional[Dict] = None) -> None:
+        """Mark the start of a processing run.
+
+        Args:
+            trigger: What started the run (``scheduled`` or ``webhook``).
+            details: Optional extra fields recorded on the run (e.g. webhook event counts).
+        """
         self.current_run['start_time'] = datetime.now(timezone.utc).isoformat()
+        self.current_run['trigger'] = trigger
+        if details:
+            self.current_run.update(details)
     
     def end_run(self, exit_code: int) -> None:
         """Mark the end of a processing run.
@@ -56,27 +66,34 @@ class MetricsCollector:
         file_count: int,
         media_count: int,
         threshold_percentage: float,
-        error_message: Optional[str] = None
+        error_message: Optional[str] = None,
+        status: Optional[str] = None
     ) -> None:
         """Record the result of processing a library.
-        
+
         Args:
             name: Library name.
             success: Whether processing was successful.
             file_count: Number of files found.
             media_count: Number of media items in Plex.
             threshold_percentage: Actual percentage of files vs media.
-            error_message: Optional error message if failed.
+            error_message: Optional error message if failed, or the reason it was deferred.
+            status: Optional outcome (``emptied``, ``dry_run``, ``deferred`` or ``failed``).
+                A ``deferred`` library was skipped safely and counts as neither
+                successful nor failed.
         """
         self.current_run['libraries_total'] += 1
-        if success:
+        if status == 'deferred':
+            self.current_run['libraries_deferred'] += 1
+        elif success:
             self.current_run['libraries_successful'] += 1
         else:
             self.current_run['libraries_failed'] += 1
-        
+
         self.current_run['library_details'].append({
             'name': name,
             'success': success,
+            'status': status,
             'file_count': file_count,
             'media_count': media_count,
             'threshold_percentage': round(threshold_percentage, 2),
@@ -126,7 +143,8 @@ class MetricsCollector:
                 'failed_runs': 0,
                 'total_libraries_processed': 0,
                 'total_libraries_succeeded': 0,
-                'total_libraries_failed': 0
+                'total_libraries_failed': 0,
+                'total_libraries_deferred': 0
             },
             'runs': []
         }
@@ -154,6 +172,9 @@ class MetricsCollector:
         metrics['summary']['total_libraries_processed'] += self.current_run['libraries_total']
         metrics['summary']['total_libraries_succeeded'] += self.current_run['libraries_successful']
         metrics['summary']['total_libraries_failed'] += self.current_run['libraries_failed']
+        # setdefault: metrics files written by older versions have no deferred counter
+        metrics['summary'].setdefault('total_libraries_deferred', 0)
+        metrics['summary']['total_libraries_deferred'] += self.current_run.get('libraries_deferred', 0)
         
         # Keep only last 100 runs to prevent file from growing too large
         if len(metrics['runs']) > 100:

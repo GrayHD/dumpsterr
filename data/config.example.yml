@@ -23,3 +23,6 @@ libraries:
 
 settings:
   log_level: DEBUG
+
+  # Run every validation check and log what would happen, but never empty the trash
+  dry_run: false # Defaults to false

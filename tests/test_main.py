@@ -566,7 +566,7 @@ class TestMain:
 
     @patch('main.plex_client.PlexClient')
     def test_main_refreshing_library_skips_empty_trash(self, mock_plex_class, test_files_dir, monkeypatch):
-        """Test main marks a refreshing library as failed without emptying trash."""
+        """Test main defers a refreshing library without emptying trash or failing the run."""
         monkeypatch.setenv('PLEX_URL', 'http://localhost:32400')
         monkeypatch.setenv('PLEX_TOKEN', 'test_token')
 
@@ -590,7 +590,7 @@ class TestMain:
         logger = logging.getLogger('test')
         exit_code = main_module.main(config_data, logger)
 
-        assert exit_code == 2
+        assert exit_code == 0  # Deferred libraries are not failures
         mock_plex.is_library_section_refreshing.assert_called_once_with('1')
         mock_plex.empty_section_trash.assert_not_called()
 
