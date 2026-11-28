@@ -807,3 +807,27 @@ class TestReviewHardening:
         client = plex_module.PlexClient('http://localhost:32400', 'test_token')
         with pytest.raises(ValueError, match='changed while it was being listed'):
             client.get_trashed_items('1', 'movie', page_size=2)
+
+
+class TestGetMetadata:
+    """Tests for get_metadata method."""
+
+    @responses.activate
+    def test_returns_item_with_guids(self):
+        responses.add(responses.GET, 'http://localhost:32400/library/metadata/19',
+                      match=[responses.matchers.query_param_matcher({'includeGuids': '1'})],
+                      json={'MediaContainer': {'Metadata': [{'ratingKey': '19', 'Guid': [{'id': 'tvdb://81189'}]}]}},
+                      status=200)
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+        assert client.get_metadata('19')['Guid'] == [{'id': 'tvdb://81189'}]
+
+    @responses.activate
+    def test_missing_item(self):
+        responses.add(responses.GET, 'http://localhost:32400/library/metadata/19', json={'MediaContainer': {}}, status=200)
+        assert plex_module.PlexClient('http://localhost:32400', 'test_token').get_metadata('19') is None
+
+    @responses.activate
+    def test_http_error(self):
+        responses.add(responses.GET, 'http://localhost:32400/library/metadata/19', status=404)
+        with pytest.raises(requests.exceptions.RequestException, match='metadata'):
+            plex_module.PlexClient('http://localhost:32400', 'test_token').get_metadata('19')

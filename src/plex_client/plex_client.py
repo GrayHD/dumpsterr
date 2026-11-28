@@ -226,6 +226,29 @@ class PlexClient:
             )
         return items
 
+    def get_metadata(self, rating_key):
+        """Get one library item (e.g. the show of a trashed episode) with its external Guid tags.
+
+        Args:
+            rating_key: The item's ratingKey.
+
+        Returns:
+            dict: The metadata item, or None if Plex returned no item.
+
+        Raises:
+            requests.exceptions.RequestException: If the HTTP request fails.
+        """
+        url = f"{self.base_url}/library/metadata/{rating_key}"
+        try:
+            response = self.session.get(url, headers=self.headers, params={'includeGuids': 1}, timeout=self.timeout)
+            response.raise_for_status()
+            items = response.json().get('MediaContainer', {}).get('Metadata', [])
+            return items[0] if items else None
+        except requests.exceptions.RequestException as e:
+            raise requests.exceptions.RequestException(
+                f"Failed to retrieve metadata for item {rating_key}: {e}"
+            ) from e
+
     def empty_section_trash(self, section_key):
         """Empty the trash for a specific library section.
         
