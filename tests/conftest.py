@@ -14,6 +14,12 @@ src_path = Path(__file__).parent.parent / 'src'
 sys.path.insert(0, str(src_path))
 
 
+@pytest.fixture(autouse=True)
+def isolated_run_lock(tmp_path, monkeypatch):
+    """Give every test its own run lock file instead of the shared system temp one."""
+    monkeypatch.setenv('DUMPSTERR_LOCK_FILE', str(tmp_path / 'dumpsterr.lock'))
+
+
 @pytest.fixture
 def temp_dir():
     """Create a temporary directory for testing."""
