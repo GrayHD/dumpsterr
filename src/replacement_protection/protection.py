@@ -43,6 +43,9 @@ from plex_client import is_fully_trashed
 logger = logging.getLogger(__name__)
 
 ARR_FOR_SECTION_TYPE = {'movie': 'radarr', 'show': 'sonarr'}
+# Above this many fully trashed entries (e.g. after a mount outage made Plex trash a whole
+# library), fetch each instance's full movie/series list once instead of one lookup per entry.
+BULK_LOOKUP_THRESHOLD = 20
 UNMANAGED_POLICIES = ('allow', 'protect')
 
 
@@ -97,6 +100,10 @@ def external_ids(item: Optional[dict]) -> dict:
 
 class _Cache(dict):
     """Per-check memo so each Arr/Plex lookup happens at most once per run."""
+
+    def __init__(self, bulk: bool = False):
+        super().__init__()
+        self.bulk = bulk  # look entries up in full lists instead of one request each
 
     def get_or(self, key, fetch: Callable):
         if key not in self:
@@ -166,7 +173,7 @@ class LibraryProtection:
                     f'Library "{self.library_name}" is a {section.get("type")} library but uses '
                     f'{", ".join(wrong)}; use {kind} instances')
             items = plex.get_trashed_items(section['key'], section['type'])
-            cache = _Cache()
+            cache = _Cache(bulk=sum(1 for item in items if is_fully_trashed(item)) > BULK_LOOKUP_THRESHOLD)
             protected = []
             for item in items:
                 if not is_fully_trashed(item):
@@ -241,7 +248,10 @@ class LibraryProtection:
         matches = []
         uncertain = False
         for client in self.clients:
-            if tmdb:
+            if tmdb and cache.bulk:
+                all_movies = cache.get_or(('all', client.name), client.get_all_movies)
+                movies = [m for m in all_movies if str(m.get('tmdbId')) == tmdb]
+            elif tmdb:
                 # TMDB is Radarr's own key, so an empty result reliably means "not in this instance"
                 movies = cache.get_or(('movie', client.name, tmdb), lambda: client.get_movies_by_tmdb(int(tmdb)))
             else:
@@ -272,6 +282,9 @@ class LibraryProtection:
             not in this instance.
         """
         tvdb = show_ids.get('tvdb')
+        if tvdb and tvdb.isdigit() and cache.bulk:
+            all_series = cache.get_or(('all_series', client.name), client.get_all_series)
+            return [s for s in all_series if str(s.get('tvdbId')) == tvdb], True
         if tvdb and tvdb.isdigit():
             # TVDB is Sonarr's own key: an empty result is reliable
             return cache.get_or(('series', client.name, tvdb), lambda: client.get_series_by_tvdb(int(tvdb))), True

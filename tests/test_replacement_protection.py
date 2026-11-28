@@ -577,3 +577,22 @@ class TestConfigValidation:
     def test_cli_reports_reference_errors(self, mock_get_config, capsys):
         assert main_module.cli_main([]) == 1
         assert 'Failed to load configuration' in capsys.readouterr().out
+
+
+class TestBulkLookups:
+    def test_many_trashed_movies_use_one_list_request(self):
+        """A mount outage can make Plex trash a whole library; don't query Radarr once per movie."""
+        movies = [radarr_movie(movie_id=i, tmdb_id=1000 + i, has_file=True) for i in range(30)]
+        arr = FakeArr(movies=movies)
+        trash = [movie_item(guids=(f'tmdb://{1000 + i}',), rating_key=str(i)) for i in range(30)]
+        check = protection(arr).check(FakePlex(trash=trash))
+        assert check.reason.startswith('30 entries awaiting replacement')
+        assert [c[0] for c in arr.calls] == ['all']
+
+    def test_many_trashed_episodes_use_one_series_list(self):
+        arr = FakeArr(name='sonarr', kind='sonarr', series=[sonarr_series()],
+                      episodes={5: [sonarr_episode(episode_id=i, tvdb=500 + i, number=i) for i in range(1, 26)]})
+        trash = [episode_item(number=i, tvdb=str(500 + i), rating_key=str(i)) for i in range(1, 26)]
+        plex = FakePlex(section_type='show', trash=trash, shows={'19': SHOW})
+        assert not protection(arr, library='TV Shows').check(plex).safe
+        assert [c[0] for c in arr.calls] == ['all_series', 'episodes']
