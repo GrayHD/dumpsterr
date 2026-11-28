@@ -52,6 +52,10 @@ class FakeArr:
         self._call('series', tvdb_id)
         return [s for s in self.series if s.get('tvdbId') == tvdb_id]
 
+    def get_all_series(self):
+        self._call('all_series')
+        return self.series
+
     def get_episodes(self, series_id):
         self._call('episodes', series_id)
         return self.episodes.get(series_id, [])
@@ -92,10 +96,11 @@ def movie_item(title='Tears of Steel', guids=('tmdb://133701', 'imdb://tt2285752
     return item
 
 
-def episode_item(season=1, number=3, tvdb='349235', show_key='19', rating_key='23'):
+def episode_item(season=1, number=3, tvdb='349235', show_key='19', rating_key='23', aired=None):
     guids = [{'id': f'tvdb://{tvdb}'}] if tvdb else []
     return {'ratingKey': rating_key, 'type': 'episode', 'grandparentTitle': 'Breaking Bad', 'grandparentRatingKey': show_key,
             'parentIndex': season, 'index': number, 'Guid': guids, 'deletedAt': NOW - HOUR,
+            **({'originallyAvailableAt': aired} if aired else {}),
             'Media': [{'id': 1, 'deletedAt': NOW - HOUR, 'Part': [{'file': '/data/tv/old.mkv'}]}]}
 
 
@@ -107,13 +112,14 @@ def radarr_movie(monitored=True, has_file=False, movie_id=7, tmdb_id=133701):
             'hasFile': has_file, 'movieFileId': 3 if has_file else 0}
 
 
-def sonarr_series(monitored=True, season_monitored=True):
-    return {'id': 5, 'tvdbId': 81189, 'monitored': monitored,
+def sonarr_series(monitored=True, season_monitored=True, tmdb_id=1396, imdb_id='tt0903747'):
+    return {'id': 5, 'tvdbId': 81189, 'tmdbId': tmdb_id, 'imdbId': imdb_id, 'monitored': monitored,
             'seasons': [{'seasonNumber': 1, 'monitored': season_monitored}]}
 
 
-def sonarr_episode(monitored=True, has_file=False, episode_id=100, tvdb=349235, season=1, number=3):
+def sonarr_episode(monitored=True, has_file=False, episode_id=100, tvdb=349235, season=1, number=3, aired='2008-02-10'):
     return {'id': episode_id, 'seriesId': 5, 'tvdbId': tvdb, 'seasonNumber': season, 'episodeNumber': number,
+            'airDate': aired,
             'monitored': monitored, 'hasFile': has_file, 'episodeFileId': 9 if has_file else 0}
 
 
@@ -166,6 +172,15 @@ class TestMovieDecisions:
                                movie_item(guids=('imdb://tt2285752',), rating_key='2')])
         assert not protection(arr).check(plex).safe
         assert [c[0] for c in arr.calls] == ['all']
+
+    def test_imdb_only_unconfirmed_is_protected(self):
+        arr = FakeArr(movies=[{**radarr_movie(), 'imdbId': None}])
+        check = protection(arr).check(FakePlex(trash=[movie_item(guids=('imdb://tt9999999',))]))
+        assert not check.safe and 'not every Radarr movie has an IMDb ID' in check.reason
+
+    def test_imdb_only_reliably_unmanaged(self):
+        arr = FakeArr(movies=[radarr_movie()])
+        assert protection(arr).check(FakePlex(trash=[movie_item(guids=('imdb://tt9999999',))])).safe
 
     def test_ambiguous_match_is_protected(self):
         arr = FakeArr(movies=[radarr_movie(movie_id=1), radarr_movie(movie_id=2)])
@@ -269,14 +284,51 @@ class TestEpisodeDecisions:
         check = protection(arr, library='TV Shows').check(self.plex())
         assert not check.safe and 'cannot match' in check.reason
 
-    def test_numbering_fallback_without_episode_id(self):
+    def test_numbering_only_match_cannot_release_monitored_series(self):
+        """Plex and Sonarr may order episodes differently; a number-only match may be another episode."""
         arr = self.sonarr(sonarr_episode(monitored=False, tvdb=0))
+        check = protection(arr, library='TV Shows').check(self.plex(episode_item(tvdb=None)))
+        assert not check.safe and 'only by season/episode number' in check.reason
+
+    def test_numbering_only_match_with_unmonitored_season_is_allowed(self):
+        arr = self.sonarr(sonarr_episode(monitored=False, tvdb=0), series=sonarr_series(season_monitored=False))
         assert protection(arr, library='TV Shows').check(self.plex(episode_item(tvdb=None))).safe
+
+    def test_air_date_match_without_episode_id(self):
+        """No TVDB episode ID: the air date identifies the episode even with different numbering."""
+        arr = self.sonarr(sonarr_episode(monitored=False, tvdb=0, season=2, number=1, aired='2008-02-10'))
+        assert protection(arr, library='TV Shows').check(self.plex(episode_item(tvdb=None, aired='2008-02-10'))).safe
+
+    def test_same_air_date_narrowed_by_number(self):
+        arr = FakeArr(name='sonarr', kind='sonarr', series=[sonarr_series()], episodes={5: [
+            sonarr_episode(episode_id=1, tvdb=0, number=3, monitored=False),
+            sonarr_episode(episode_id=2, tvdb=0, number=4, monitored=True)]})
+        plex = self.plex(episode_item(tvdb=None, number=3, aired='2008-02-10'))
+        assert protection(arr, library='TV Shows').check(plex).safe
+
+    def test_show_without_tvdb_matched_by_tmdb(self):
+        plex = FakePlex(section_type='show', trash=[episode_item()], shows={'19': {'Guid': [{'id': 'tmdb://1396'}]}})
+        arr = self.sonarr()
+        check = protection(arr, library='TV Shows').check(plex)
+        assert not check.safe and 'monitored in sonarr' in check.reason
+        assert [c[0] for c in arr.calls] == ['all_series', 'episodes']
+
+    def test_show_without_tvdb_not_in_sonarr_is_unmanaged(self):
+        """Every Sonarr series has a TMDB ID, so an empty result is reliable."""
+        plex = FakePlex(section_type='show', trash=[episode_item()], shows={'19': {'Guid': [{'id': 'tmdb://999'}]}})
+        assert protection(self.sonarr(), library='TV Shows').check(plex).safe
+
+    def test_show_without_tvdb_unconfirmed_is_protected(self):
+        """Some Sonarr series lack a TMDB ID, so an empty result might only be a missing ID."""
+        plex = FakePlex(section_type='show', trash=[episode_item()], shows={'19': {'Guid': [{'id': 'tmdb://999'}]}})
+        arr = self.sonarr(series=sonarr_series(tmdb_id=0))
+        check = protection(arr, library='TV Shows').check(plex)
+        assert not check.safe and 'could not be confirmed as unmanaged' in check.reason
 
     def test_no_show_id_is_protected(self):
         plex = FakePlex(section_type='show', trash=[episode_item()], shows={'19': {'Guid': []}})
         check = protection(self.sonarr(), library='TV Shows').check(plex)
-        assert not check.safe and 'no TVDB ID for the show' in check.reason
+        assert not check.safe and 'no TVDB, TMDB or IMDb ID for the show' in check.reason
 
     def test_series_not_in_sonarr_is_unmanaged(self):
         arr = FakeArr(name='sonarr', kind='sonarr', series=[])

@@ -27,6 +27,9 @@ class TestArrClient:
                       match=[responses.matchers.query_param_matcher({'episodeIds': ['1', '2']})])
         client = ArrClient('sonarr', 'sonarr', 'http://sonarr:8989', 'secret')
         assert client.get_series_by_tvdb(81189) == []
+        responses.add(responses.GET, 'http://sonarr:8989/api/v3/series', json=[{'id': 5}], status=200,
+                      match=[responses.matchers.query_param_matcher({})])
+        assert client.get_all_series() == [{'id': 5}]
         assert client.get_episodes(5) == []
         assert client.get_episode_queue([1, 2]) == []
 

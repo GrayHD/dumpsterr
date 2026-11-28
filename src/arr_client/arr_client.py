@@ -87,6 +87,10 @@ class ArrClient:
         """Series in this Sonarr instance with the given TVDB ID (normally 0 or 1)."""
         return self._get('series', {'tvdbId': tvdb_id})
 
+    def get_all_series(self):
+        """Every series in this Sonarr instance (only used when Plex has no TVDB ID)."""
+        return self._get('series')
+
     def get_episodes(self, series_id):
         """Every episode of one Sonarr series."""
         return self._get('episode', {'seriesId': series_id})

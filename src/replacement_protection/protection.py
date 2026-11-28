@@ -17,6 +17,14 @@ the library are asked whether a replacement is expected:
 | No usable ID in Plex / ambiguous match      | protect                     |
 | API error, timeout or incomplete data       | defer the whole library     |
 
+Matching uses stable IDs, never titles. Movies: TMDB ID (Radarr's own key),
+else IMDb ID. Shows: TVDB ID (Sonarr's own key), else TMDB or IMDb ID, because
+Plex is phasing out TheTVDB. Episodes: TVDB episode ID, else air date, else
+season/episode numbers; a number-only match can protect an entry but cannot
+release one in a monitored series. A "not found" only counts as unmanaged when
+it is reliable (looked up by the app's own key, or every item in the instance
+has the ID that was searched for); otherwise the entry is protected.
+
 Any protected entry defers trash emptying for the whole library (Plex empties
 trash per library), while other libraries continue normally. Only read-only
 API calls are made, and only for trashed entries, never for the whole library.
@@ -231,16 +239,22 @@ class LibraryProtection:
         if tmdb and not tmdb.isdigit():
             return f'unusable TMDB ID "{tmdb}" in Plex'
         matches = []
+        uncertain = False
         for client in self.clients:
             if tmdb:
+                # TMDB is Radarr's own key, so an empty result reliably means "not in this instance"
                 movies = cache.get_or(('movie', client.name, tmdb), lambda: client.get_movies_by_tmdb(int(tmdb)))
             else:
-                movies = [m for m in cache.get_or(('all', client.name), client.get_all_movies)
-                          if m.get('imdbId') == imdb]
+                all_movies = cache.get_or(('all', client.name), client.get_all_movies)
+                movies = [m for m in all_movies if m.get('imdbId') == imdb]
+                # Only trust "not found" if every movie in the instance has an IMDb ID
+                uncertain |= not movies and not all(m.get('imdbId') for m in all_movies)
             if len(movies) > 1:
                 return f'matches {len(movies)} movies in {client.name}'
             matches += [(client, movie) for movie in movies]
         if not matches:
+            if uncertain:
+                return 'no TMDB ID in Plex, and not every Radarr movie has an IMDb ID to confirm it is unmanaged'
             return self._unmanaged('Radarr')
         for client, movie in matches:
             has_file = bool(movie.get('hasFile')) or (movie.get('movieFileId') or 0) > 0
@@ -250,44 +264,91 @@ class LibraryProtection:
                 return reason
         return None
 
+    def _find_series(self, client, show_ids: dict, cache: _Cache) -> tuple[list, bool]:
+        """Find a Plex show in one Sonarr instance.
+
+        Returns:
+            The matching series, and whether an empty result reliably means the show is
+            not in this instance.
+        """
+        tvdb = show_ids.get('tvdb')
+        if tvdb and tvdb.isdigit():
+            # TVDB is Sonarr's own key: an empty result is reliable
+            return cache.get_or(('series', client.name, tvdb), lambda: client.get_series_by_tvdb(int(tvdb))), True
+        # Plex has no TVDB ID (Plex is phasing TheTVDB out): match TMDB/IMDb IDs against all series
+        all_series = cache.get_or(('all_series', client.name), client.get_all_series)
+        tmdb, imdb = show_ids.get('tmdb'), show_ids.get('imdb')
+        found = [s for s in all_series
+                 if (tmdb and str(s.get('tmdbId')) == tmdb) or (imdb and s.get('imdbId') == imdb)]
+        # "Not found" is only reliable if every series has the ID we searched with
+        reliable = bool(tmdb and all(s.get('tmdbId') for s in all_series)) or \
+            bool(imdb and all(s.get('imdbId') for s in all_series))
+        return found, reliable
+
+    @staticmethod
+    def _find_episode(episodes: list, item: dict) -> tuple[list, bool]:
+        """Find a Plex episode among a series' Sonarr episodes.
+
+        Tries the episode's TVDB ID, then its air date, then season/episode numbers.
+
+        Returns:
+            The matching episodes, and whether the match is only by number (weak: Plex and
+            Sonarr can use different episode orderings).
+        """
+        tvdb = external_ids(item).get('tvdb')
+        if tvdb:
+            return [e for e in episodes if str(e.get('tvdbId')) == tvdb], False
+        season, number = item.get('parentIndex'), item.get('index')
+        by_number = [e for e in episodes if e.get('seasonNumber') == season and e.get('episodeNumber') == number]
+        air_date = item.get('originallyAvailableAt')
+        if air_date:
+            by_date = [e for e in episodes if e.get('airDate') == air_date]
+            if len(by_date) > 1:  # e.g. two episodes aired on the same day
+                by_date = [e for e in by_date if e in by_number]
+            if by_date:
+                return by_date, False
+        return by_number, True
+
     def _episode_reason(self, plex, item: dict, cache: _Cache) -> Optional[str]:
         show_key = item.get('grandparentRatingKey')
         show = cache.get_or(('show', show_key), lambda: plex.get_metadata(show_key)) if show_key else None
-        series_tvdb = external_ids(show).get('tvdb')
-        if not series_tvdb or not series_tvdb.isdigit():
-            return 'no TVDB ID for the show in Plex to match it with Sonarr'
-        episode_tvdb = external_ids(item).get('tvdb')
-        season, number = item.get('parentIndex'), item.get('index')
+        show_ids = external_ids(show)
+        if not show_ids:
+            return 'no TVDB, TMDB or IMDb ID for the show in Plex to match it with Sonarr'
         matches = []
+        uncertain = False
         for client in self.clients:
-            series_list = cache.get_or(('series', client.name, series_tvdb),
-                                       lambda: client.get_series_by_tvdb(int(series_tvdb)))
+            series_list, reliable = self._find_series(client, show_ids, cache)
             if len(series_list) > 1:
                 return f'show matches {len(series_list)} series in {client.name}'
+            uncertain |= not series_list and not reliable
             for series in series_list:
                 episodes = cache.get_or(('episodes', client.name, series['id']),
                                         lambda: client.get_episodes(series['id']))
-                if episode_tvdb:
-                    found = [e for e in episodes if str(e.get('tvdbId')) == episode_tvdb]
-                else:  # no episode ID in Plex: fall back to season/episode numbers
-                    found = [e for e in episodes
-                             if e.get('seasonNumber') == season and e.get('episodeNumber') == number]
+                found, weak = self._find_episode(episodes, item)
                 if len(found) != 1:
                     return f'cannot match it to exactly one episode in {client.name} (found {len(found)})'
-                matches.append((client, series, found[0]))
+                matches.append((client, series, found[0], weak))
         if not matches:
+            if uncertain:
+                return 'show has no TVDB ID in Plex and could not be confirmed as unmanaged in Sonarr'
             return self._unmanaged('Sonarr')
-        for client, series, episode in matches:
+        for client, series, episode, weak in matches:
             season_monitored = next((s.get('monitored', True) for s in series.get('seasons', [])
                                      if s.get('seasonNumber') == episode.get('seasonNumber')), True)
-            monitored = bool(series.get('monitored')) and bool(season_monitored) and bool(episode.get('monitored'))
+            series_monitored = bool(series.get('monitored')) and bool(season_monitored)
+            monitored = series_monitored and bool(episode.get('monitored'))
             has_file = bool(episode.get('hasFile')) or (episode.get('episodeFileId') or 0) > 0
+            if weak and series_monitored and not (monitored or has_file):
+                # A number-only match may be a different episode; don't release a monitored
+                # series' entry on episode-level details we cannot confirm.
+                return (f'matched in {client.name} only by season/episode number, so it cannot be '
+                        f'confirmed as unmonitored')
             reason = self._decide(client, has_file, monitored, item,
                                   lambda: bool(client.get_episode_queue([episode['id']])))
             if reason:
                 return reason
         return None
-
 
 def _label(item: dict) -> str:
     if item.get('type') == 'episode' or item.get('grandparentTitle'):
