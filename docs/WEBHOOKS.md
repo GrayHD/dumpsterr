@@ -187,7 +187,7 @@ the scheduled runs are separate processes, and both rotating the same log file c
   once, so cleanup also removes anything else in that library's trash. An entry whose only
   file was deleted (for example while a replacement is still being searched for) is removed
   from Plex along with its date added and library-specific metadata, exactly as a scheduled
-  run would.
+  run would. Enable [replacement protection](REPLACEMENT_PROTECTION.md) to keep such entries.
 - Pending webhook requests are kept in memory. After a restart the startup run processes
   all libraries, and scheduled runs cover anything left.
 - A library that is deferred because it is waiting on something that cannot change soon (for

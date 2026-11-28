@@ -37,6 +37,7 @@ Dumpsterr validates filesystem state before allowing Plex to empty trash:
 - Only empties trash when **all** validations pass for a library
 - Optional dry-run mode that runs every check without emptying anything
 - Optional [webhook endpoint](docs/WEBHOOKS.md) so Radarr, Sonarr, Autopulse or scripts can trigger safe cleanup within seconds of an import, upgrade or deletion
+- Optional [replacement protection](docs/REPLACEMENT_PROTECTION.md): asks Radarr/Sonarr before emptying, and keeps Plex entries (and their date added) that are about to be replaced
 
 ## Requirements
 
@@ -70,6 +71,15 @@ settings:
 # webhook:
 #   enabled: true
 #   port: 8080
+
+# Optional: don't let emptying the trash remove entries Radarr/Sonarr will replace
+# (add `arr: [radarr]` to a library to enable it; see docs/REPLACEMENT_PROTECTION.md)
+# arr:
+#   instances:
+#     - name: radarr
+#       type: radarr
+#       url: http://radarr:7878
+#       api_key_env: RADARR_API_KEY
 ```
 
 Configuration validation:
@@ -91,6 +101,7 @@ Optional:
 - `LOG_FILE` - Optional file path for log rotation (e.g., `/app/logs/dumpsterr.log`)
 - `WEBHOOK_TOKEN` - Shared secret for the [webhook endpoint](docs/WEBHOOKS.md) (required when `webhook.enabled` is true)
 - `DUMPSTERR_LOCK_FILE` - Lock file shared by scheduled and webhook runs (default: system temp directory)
+- Radarr/Sonarr API keys for [replacement protection](docs/REPLACEMENT_PROTECTION.md), in the variables named by `arr.instances[].api_key_env` (e.g. `RADARR_API_KEY`)
 
 **Note**: Metrics collection is automatic but optional. Mount `/app/metrics` to persist metrics history.
 The container automatically handles directory creation and permissions.
@@ -218,7 +229,8 @@ For cleanup right after imports, upgrades and deletions, enable the [webhook end
 3. Plex library size comparison
 4. Threshold percentage validation (current files / expected files > minimum threshold)
 5. Library is not being scanned by Plex (otherwise the library is deferred)
-6. Trash emptying (only if all checks pass, and never in dry-run mode)
+6. Optional replacement protection: no trashed entry is still expected from Radarr/Sonarr, and the trash is unchanged right before emptying (otherwise the library is deferred)
+7. Trash emptying (only if all checks pass, and never in dry-run mode)
 
 Validation failure skips library without emptying trash. Scheduled and webhook-triggered runs use the same validation and never run at the same time.
 
@@ -302,6 +314,8 @@ src/
 ├── plex_client/         # Plex API interaction
 ├── run_lock/            # Lock shared by scheduled and webhook runs
 ├── webhook/             # Optional webhook endpoint and cleanup worker
+├── arr_client/          # Read-only Radarr/Sonarr API client
+├── replacement_protection/  # Keeps entries that Radarr/Sonarr will replace
 └── public/              # JSON schema for config validation
 ```
 

@@ -19,6 +19,8 @@ services:
       - CRON_SCHEDULE=${CRON_SCHEDULE}  # Default: every hour at minute 0
       - LOG_FORMAT=${LOG_FORMAT:-standard}  # 'standard' or 'json'
       # - WEBHOOK_TOKEN=${WEBHOOK_TOKEN}  # Required if webhook.enabled is true in config.yml
+      # - RADARR_API_KEY=${RADARR_API_KEY}  # Replacement protection (names set by arr.instances[].api_key_env)
+      # - SONARR_API_KEY=${SONARR_API_KEY}
     # Only needed if webhook senders are not on the same Docker network:
     # ports:
     #   - "8080:8080"

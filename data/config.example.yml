@@ -35,3 +35,18 @@ settings:
 #   path_mappings:            # only if Radarr/Sonarr see your media under other paths than Plex
 #     - from: /movies         # path as Radarr/Sonarr report it
 #       to: /data/movies      # the same folder as Plex sees it
+
+# Optional: replacement protection (see docs/REPLACEMENT_PROTECTION.md).
+# Enable it per library with e.g. `arr: [radarr]`; API keys come from environment variables.
+# arr:
+#   unmanaged_media: allow    # allow | protect: entries no mapped instance manages
+#   max_protection_hours: null  # stop protecting after N hours unless downloading
+#   instances:
+#     - name: radarr
+#       type: radarr
+#       url: http://radarr:7878
+#       api_key_env: RADARR_API_KEY
+#     - name: sonarr
+#       type: sonarr
+#       url: http://sonarr:8989
+#       api_key_env: SONARR_API_KEY
