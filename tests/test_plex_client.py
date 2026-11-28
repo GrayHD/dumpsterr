@@ -751,3 +751,19 @@ class TestGetTrashedItems:
 
         with pytest.raises(requests.exceptions.RequestException, match='trashed items'):
             client.get_trashed_items('1', 'movie')
+
+
+class TestIsFullyTrashed:
+    """is_fully_trashed tells whether emptying the trash would remove the whole entry."""
+
+    def test_item_level_deleted_at(self):
+        assert plex_module.is_fully_trashed({'deletedAt': 1, 'Media': [{'deletedAt': 1}]})
+
+    def test_all_versions_trashed(self):
+        assert plex_module.is_fully_trashed({'Media': [{'deletedAt': 1}, {'deletedAt': 2}]})
+
+    def test_some_versions_available(self):
+        assert not plex_module.is_fully_trashed({'Media': [{'deletedAt': 1}, {'id': 2}]})
+
+    def test_no_media(self):
+        assert not plex_module.is_fully_trashed({'Media': []})

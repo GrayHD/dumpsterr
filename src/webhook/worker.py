@@ -19,6 +19,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from plex_client import is_fully_trashed
+
 from .events import WebhookEvent
 from .paths import find_library, is_under, map_path, normalize
 
@@ -73,11 +75,6 @@ class _Pending:
     @property
     def first_received(self) -> float:
         return min(e.received for e in self.expectations)
-
-
-def _fully_trashed(item: dict) -> bool:
-    media = item.get('Media', [])
-    return 'deletedAt' in item or bool(media) and all('deletedAt' in m for m in media)
 
 
 def _item_guids(item: dict) -> set:
@@ -219,7 +216,7 @@ class CleanupWorker:
                     return f'waiting for Plex to mark files in {folder} as removed'
             if expectation.has_imports and expectation.guids:
                 for item in items:
-                    if _item_guids(item) & expectation.guids and _fully_trashed(item):
+                    if _item_guids(item) & expectation.guids and is_fully_trashed(item):
                         return f'replacement for "{item.get("title")}" not yet recognized by Plex'
         return None
 

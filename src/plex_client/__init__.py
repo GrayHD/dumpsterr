@@ -1,7 +1,9 @@
 from .plex_client import (
-    PlexClient
+    PlexClient,
+    is_fully_trashed
     )
 
 __all__ = [
-    'PlexClient'
+    'PlexClient',
+    'is_fully_trashed'
     ]

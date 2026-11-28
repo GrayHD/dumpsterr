@@ -9,6 +9,17 @@ TRASH_ITEM_TYPES = {'movie': 1, 'show': 4}
 TRASH_PAGE_SIZE = 200
 
 
+def is_fully_trashed(item):
+    """True if every version of a Plex item is trashed.
+
+    Plex marks this with ``deletedAt`` on the item itself. It is exactly the case
+    in which emptying the trash removes the whole library entry rather than just
+    its stale versions.
+    """
+    media = item.get('Media', [])
+    return 'deletedAt' in item or bool(media) and all('deletedAt' in m for m in media)
+
+
 class PlexClient:
     def __init__(self, base_url, token, timeout=10, max_retries=3):
         """Initialize PlexClient with base URL and authentication token.
