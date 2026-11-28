@@ -149,13 +149,16 @@ Example metrics structure:
       "end_time": "2026-01-20T10:30:45.123Z",
       "duration_seconds": 30.12,
       "exit_code": 0,
+      "trigger": "scheduled",
       "libraries_total": 2,
       "libraries_successful": 2,
       "libraries_failed": 0,
+      "libraries_deferred": 0,
       "library_details": [
         {
           "name": "Movies",
           "success": true,
+          "status": "emptied",
           "file_count": 1250,
           "media_count": 1200,
           "threshold_percentage": 104.17,
@@ -164,6 +167,7 @@ Example metrics structure:
         {
           "name": "TV Shows",
           "success": true,
+          "status": "emptied",
           "file_count": 3500,
           "media_count": 3400,
           "threshold_percentage": 102.94,
@@ -187,6 +191,12 @@ volumes:
 
 The container automatically creates the directory and handles permissions.
 Just mount the volume and it will work.
+
+Run fields added for event-driven cleanup:
+- `trigger`: `scheduled` or `webhook`
+- `libraries_deferred`: libraries skipped safely and retried later (for example while Plex is scanning). They count as neither successful nor failed; `summary.total_libraries_deferred` keeps the running total.
+- `library_details[].status`: `emptied`, `dry_run`, `deferred` or `failed`, with the reason in `error_message`
+- Webhook runs also record `webhook_events` (events handled by the run) and `seconds_since_first_event` (time from the first webhook to the run)
 
 Metrics are automatically:
 - Updated after each run
@@ -222,7 +232,7 @@ The application uses tri-state exit codes for precise status reporting:
 
 | Code | Status | Description |
 |------|--------|-------------|
-| 0 | Success | All libraries processed successfully |
+| 0 | Success | All libraries processed successfully or safely deferred |
 | 1 | Partial | Some libraries failed, others succeeded |
 | 2 | Complete Failure | No libraries processed successfully |
 

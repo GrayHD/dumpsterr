@@ -18,6 +18,10 @@ services:
       - PLEX_TOKEN=${PLEX_TOKEN}  # Get from https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/
       - CRON_SCHEDULE=${CRON_SCHEDULE}  # Default: every hour at minute 0
       - LOG_FORMAT=${LOG_FORMAT:-standard}  # 'standard' or 'json'
+      # - WEBHOOK_TOKEN=${WEBHOOK_TOKEN}  # Required if webhook.enabled is true in config.yml
+    # Only needed if webhook senders are not on the same Docker network:
+    # ports:
+    #   - "8080:8080"
     # Recommended: Configure log rotation to prevent unbounded growth
     logging:
       driver: "json-file"

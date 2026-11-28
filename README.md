@@ -33,8 +33,10 @@ Dumpsterr validates filesystem state before allowing Plex to empty trash:
 - Verifies minimum file counts
 - Follows symlinks (see [details](#using-symlinked-media-libraries))
 - Confirms file count thresholds are within an acceptable range: `if (files on disk / media in library) > minimum threshold in config`
-- Verifies the library is not currently being scanned
+- Verifies the library is not currently being scanned (the library is deferred and retried later)
 - Only empties trash when **all** validations pass for a library
+- Optional dry-run mode that runs every check without emptying anything
+- Optional [webhook endpoint](docs/WEBHOOKS.md) so Radarr, Sonarr, Autopulse or scripts can trigger safe cleanup within seconds of an import, upgrade or deletion
 
 ## Requirements
 
@@ -62,6 +64,12 @@ libraries:
 
 settings:
   log_level: INFO                   # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  dry_run: false                    # true: run every check, log what would happen, never empty trash
+
+# Optional: trigger cleanup from Radarr/Sonarr/Autopulse webhooks (see docs/WEBHOOKS.md)
+# webhook:
+#   enabled: true
+#   port: 8080
 ```
 
 Configuration validation:
@@ -81,6 +89,8 @@ Optional:
 - `CRON_SCHEDULE` - Cron schedule (default: `0 * * * *` - hourly)
 - `LOG_FORMAT` - Log format: `standard` or `json` (default: `standard`, case-insensitive)
 - `LOG_FILE` - Optional file path for log rotation (e.g., `/app/logs/dumpsterr.log`)
+- `WEBHOOK_TOKEN` - Shared secret for the [webhook endpoint](docs/WEBHOOKS.md) (required when `webhook.enabled` is true)
+- `DUMPSTERR_LOCK_FILE` - Lock file shared by scheduled and webhook runs (default: system temp directory)
 
 **Note**: Metrics collection is automatic but optional. Mount `/app/metrics` to persist metrics history.
 The container automatically handles directory creation and permissions.
@@ -167,9 +177,11 @@ See [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) for configuration examples.
 
 ### Exit Codes
 
-- `0`: All libraries processed successfully
+- `0`: All libraries processed successfully (or safely deferred)
 - `1`: Partial failure (some libraries failed)
 - `2`: Complete failure (all libraries failed)
+
+A library is *deferred* rather than failed when it was skipped safely and is expected to succeed later, for example because Plex was scanning it. Deferred libraries do not count as failures.
 
 ## Build from Source
 
@@ -197,15 +209,18 @@ Or in your .env file:
 CRON_SCHEDULE=0 */6 * * *  # Every 6 hours
 ```
 
+For cleanup right after imports, upgrades and deletions, enable the [webhook endpoint](docs/WEBHOOKS.md). The schedule keeps running as a fallback.
+
 ## Validation Process
 
 1. Directory accessibility check
 2. Minimum file count verification
 3. Plex library size comparison
 4. Threshold percentage validation (current files / expected files > minimum threshold)
-5. Trash emptying (only if all checks pass)
+5. Library is not being scanned by Plex (otherwise the library is deferred)
+6. Trash emptying (only if all checks pass, and never in dry-run mode)
 
-Validation failure skips library without emptying trash.
+Validation failure skips library without emptying trash. Scheduled and webhook-triggered runs use the same validation and never run at the same time.
 
 ## Logs
 
@@ -285,6 +300,8 @@ src/
 ├── config/              # Configuration loading and validation
 ├── filesystem/          # Directory and file count checks
 ├── plex_client/         # Plex API interaction
+├── run_lock/            # Lock shared by scheduled and webhook runs
+├── webhook/             # Optional webhook endpoint and cleanup worker
 └── public/              # JSON schema for config validation
 ```
 
