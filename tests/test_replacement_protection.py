@@ -323,7 +323,7 @@ class TestEpisodeDecisions:
         plex = FakePlex(section_type='show', trash=[episode_item()], shows={'19': {'Guid': [{'id': 'tmdb://999'}]}})
         arr = self.sonarr(series=sonarr_series(tmdb_id=0))
         check = protection(arr, library='TV Shows').check(plex)
-        assert not check.safe and 'could not be confirmed as unmanaged' in check.reason
+        assert not check.safe and 'could not be confirmed as managed or unmanaged' in check.reason
 
     def test_no_show_id_is_protected(self):
         plex = FakePlex(section_type='show', trash=[episode_item()], shows={'19': {'Guid': []}})
@@ -411,7 +411,9 @@ class TestExternalIds:
     def test_new_and_legacy_agents(self):
         assert external_ids({'Guid': [{'id': 'tmdb://1'}, {'id': 'imdb://tt2'}]}) == {'tmdb': '1', 'imdb': 'tt2'}
         assert external_ids({'guid': 'com.plexapp.agents.imdb://tt0133093?lang=en'}) == {'imdb': 'tt0133093'}
-        assert external_ids({'guid': 'com.plexapp.agents.thetvdb://121361/1/2?lang=en'}) == {'tvdb': '121361'}
+        assert external_ids({'guid': 'com.plexapp.agents.thetvdb://121361?lang=en'}) == {'tvdb': '121361'}
+        # Legacy *episode* guids hold the show's ID plus season/episode: not the episode's ID
+        assert external_ids({'guid': 'com.plexapp.agents.thetvdb://121361/1/2?lang=en'}) == {}
         assert external_ids(None) == {}
 
 
@@ -596,3 +598,139 @@ class TestBulkLookups:
         plex = FakePlex(section_type='show', trash=trash, shows={'19': SHOW})
         assert not protection(arr, library='TV Shows').check(plex).safe
         assert [c[0] for c in arr.calls] == ['all_series', 'episodes']
+
+
+class TestReviewFixes:
+    """Findings from the independent review."""
+
+    def test_uncertain_instance_protects_even_if_another_matched(self):
+        """radarr has the movie unmonitored; radarr-4k can't confirm (a movie without IMDb ID)."""
+        hd = FakeArr(name='radarr', movies=[radarr_movie(monitored=False)])
+        uhd = FakeArr(name='radarr-4k', movies=[{**radarr_movie(movie_id=9, tmdb_id=1), 'imdbId': None}])
+        check = protection(hd, uhd).check(FakePlex(trash=[movie_item(guids=('imdb://tt2285752',))]))
+        assert not check.safe and 'confirm whether it is managed' in check.reason
+
+    def test_uncertain_sonarr_instance_protects_even_if_another_matched(self):
+        show = {'Guid': [{'id': 'tmdb://1396'}]}
+        plex = FakePlex(section_type='show', trash=[episode_item()], shows={'19': show})
+        unmonitored = FakeArr(name='sonarr', kind='sonarr', series=[sonarr_series(monitored=False)],
+                              episodes={5: [sonarr_episode()]})
+        unconfirmed = FakeArr(name='sonarr-4k', kind='sonarr', series=[{**sonarr_series(tmdb_id=0), 'id': 8}])
+        assert not protection(unmonitored, unconfirmed, library='TV Shows').check(plex).safe
+
+    def test_legacy_episode_guid_falls_back_to_number_and_date(self):
+        """Previously the show ID was read as the episode ID and the entry was protected forever."""
+        item = episode_item(tvdb=None, aired='2008-02-10')
+        item['guid'] = 'com.plexapp.agents.thetvdb://81189/1/3?lang=en'
+        arr = FakeArr(name='sonarr', kind='sonarr', series=[sonarr_series(season_monitored=False)],
+                      episodes={5: [sonarr_episode(monitored=False, tvdb=0)]})
+        assert protection(arr, library='TV Shows').check(FakePlex(section_type='show', trash=[item], shows={'19': SHOW})).safe
+
+    def test_arr_results_with_other_ids_are_ignored(self):
+        """If an Arr version ignored the ?tmdbId= filter, its single movie must not be taken as a match."""
+        arr = FakeArr(movies=[radarr_movie(tmdb_id=999)])
+        arr.get_movies_by_tmdb = lambda tmdb_id: arr.movies  # filter ignored
+        assert protection(arr).check(FakePlex(trash=[movie_item()])).safe  # not managed -> allow (default)
+        arr2 = FakeArr(movies=[radarr_movie(tmdb_id=999)])
+        arr2.get_movies_by_tmdb = lambda tmdb_id: arr2.movies
+        check = protection(arr2, unmanaged_media='protect').check(FakePlex(trash=[movie_item()]))
+        assert 'unmanaged_media: protect' in check.reason
+
+
+class TestRetryFlag:
+    def test_waiting_for_download_is_not_retryable(self):
+        check = protection(FakeArr(movies=[radarr_movie()])).check(FakePlex(trash=[movie_item()]))
+        assert not check.safe and check.retry is False
+
+    def test_imported_file_waiting_for_plex_is_retryable(self):
+        check = protection(FakeArr(movies=[radarr_movie(has_file=True)])).check(FakePlex(trash=[movie_item()]))
+        assert not check.safe and check.retry is True
+
+    def test_api_error_is_retryable(self):
+        check = protection(FakeArr(error=ArrError('down'))).check(FakePlex(trash=[movie_item()]))
+        assert not check.safe and check.retry is True
+
+
+class TestEpisodeBackupMatching:
+    """When Plex has no TVDB episode ID (for example if Plex drops TheTVDB)."""
+
+    def run(self, plex_item, *episodes, series=None):
+        arr = FakeArr(name='sonarr', kind='sonarr', series=[series or sonarr_series()], episodes={5: list(episodes)})
+        return protection(arr, library='TV Shows').check(
+            FakePlex(section_type='show', trash=[plex_item], shows={'19': SHOW}))
+
+    def test_tmdb_episode_id_when_sonarr_provides_it(self):
+        """Ready for when Sonarr reports TMDB episode IDs: matches regardless of numbering."""
+        item = episode_item(tvdb=None, season=1, number=3)
+        item['Guid'] = [{'id': 'tmdb://62087'}]
+        episode = {**sonarr_episode(monitored=False, tvdb=0, season=2, number=7, aired='2001-01-01'), 'tmdbId': 62087}
+        assert self.run(item, episode).safe
+
+    def test_number_and_date_agree(self):
+        assert self.run(episode_item(tvdb=None, aired='2008-02-10'), sonarr_episode(monitored=False, tvdb=0)).safe
+
+    def test_number_and_date_one_day_apart_still_agree(self):
+        """TMDB and TVDB often list air dates a day apart."""
+        assert self.run(episode_item(tvdb=None, aired='2008-02-11'),
+                        sonarr_episode(monitored=False, tvdb=0, aired='2008-02-10')).safe
+
+    def test_number_and_date_disagree_is_protected(self):
+        """Review finding: a wrong air date must not release a monitored episode."""
+        check = self.run(episode_item(tvdb=None, aired='2008-02-10'),
+                         sonarr_episode(episode_id=1, tvdb=0, number=3, monitored=True, aired='2008-02-17'),
+                         sonarr_episode(episode_id=2, tvdb=0, number=2, monitored=False, aired='2008-02-10'))
+        assert not check.safe and 'exactly one episode' in check.reason
+
+    def test_date_only_when_numbering_differs(self):
+        """Plex S01E03 does not exist in Sonarr's numbering; the air date identifies the episode."""
+        assert self.run(episode_item(tvdb=None, aired='2008-02-10'),
+                        sonarr_episode(monitored=False, tvdb=0, season=2, number=1, aired='2008-02-10')).safe
+
+    def test_number_only_is_weak(self):
+        check = self.run(episode_item(tvdb=None, aired='2008-03-30'),
+                         sonarr_episode(monitored=False, tvdb=0, aired='2008-02-10'))
+        assert not check.safe and 'only by season/episode number' in check.reason
+
+    def test_nothing_matches_is_protected(self):
+        check = self.run(episode_item(tvdb=None, aired='1999-01-01', number=9),
+                         sonarr_episode(monitored=False, tvdb=0))
+        assert not check.safe and 'found 0' in check.reason
+
+
+class TestConfigProblems:
+    def test_missing_api_key_variable_is_a_config_problem(self, monkeypatch):
+        from replacement_protection import config_problems
+        config_data = {'libraries': [{'name': 'Movies', 'path': '/m', 'arr': ['radarr']}],
+                       'arr': {'instances': [
+                           {'name': 'radarr', 'type': 'radarr', 'url': 'http://r', 'api_key_env': 'RADARR_API_KEY'},
+                           {'name': 'unused', 'type': 'radarr', 'url': 'http://u', 'api_key_env': 'UNUSED_KEY'}]}}
+        monkeypatch.delenv('RADARR_API_KEY', raising=False)
+        monkeypatch.delenv('UNUSED_KEY', raising=False)
+        assert config_problems(config_data) == [
+            'environment variable RADARR_API_KEY (API key for Arr instance "radarr") is not set']
+        monkeypatch.setenv('RADARR_API_KEY', 'k')
+        assert config_problems(config_data) == []
+
+    @patch('main.config.get_config')
+    def test_check_config_reports_it(self, mock_get_config, monkeypatch, capsys):
+        mock_get_config.return_value = {'libraries': [{'name': 'Movies', 'path': '/m', 'arr': ['radarr']}],
+                                        'arr': {'instances': [{'name': 'radarr', 'type': 'radarr', 'url': 'http://r',
+                                                               'api_key_env': 'RADARR_API_KEY'}]}}
+        monkeypatch.delenv('RADARR_API_KEY', raising=False)
+        assert main_module.cli_main(['--check-config']) == 1
+        assert 'RADARR_API_KEY' in capsys.readouterr().out
+
+
+@patch('main.plex_client.PlexClient')
+class TestRetryFlagInPipeline:
+    @responses.activate
+    def test_protected_library_reports_non_retryable(self, mock_plex_class, test_files_dir, monkeypatch):
+        monkeypatch.setenv('PLEX_URL', 'http://localhost:32400')
+        monkeypatch.setenv('PLEX_TOKEN', 'test')
+        monkeypatch.setenv('RADARR_API_KEY', 'abc')
+        integration = TestPipelineIntegration()
+        mock_plex_class.return_value = integration.plex({'1': [movie_item()]})
+        responses.add(responses.GET, 'http://radarr:7878/api/v3/movie', json=[radarr_movie()], status=200)
+        _, statuses = main_module.run_cleanup(integration.config(test_files_dir), logging.getLogger('test'))
+        assert statuses['Movies']['status'] == 'deferred'
+        assert statuses['Movies']['retry'] is False

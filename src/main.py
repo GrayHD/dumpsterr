@@ -14,6 +14,7 @@ import filesystem
 import plex_client
 import webhook
 from observability import setup_logging, MetricsCollector
+import replacement_protection
 from replacement_protection import LibraryProtection
 from run_lock import RunLock, RunLockTimeout
 
@@ -173,7 +174,7 @@ def process_library(plex: plex_client.PlexClient, library: dict, logger: logging
         check = protection.check(plex)
         if not check.safe:
             logger.warning(f'Replacement protection is deferring trash emptying for library "{section_name}": {check.reason}.')
-            return _set_status(library, STATUS_DEFERRED, check.reason)
+            return _set_status(library, STATUS_DEFERRED, check.reason, retry=check.retry)
         logger.info(f'Replacement protection: no entries in library "{section_name}" are awaiting replacement.')
     if dry_run:
         logger.info(f'Dry run: all validation checks passed for library "{library["name"]}". Trash would be emptied.')
@@ -387,7 +388,7 @@ def _webhook_cleanup(logger: logging.Logger):
 
 def config_problems(config_data: dict) -> list[str]:
     """Configuration problems that a restart cannot fix, checked before anything runs."""
-    return webhook.validate_settings(config_data)
+    return webhook.validate_settings(config_data) + replacement_protection.config_problems(config_data)
 
 
 def cli_main(argv: Optional[list[str]] = None) -> int:

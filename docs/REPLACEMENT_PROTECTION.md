@@ -49,13 +49,26 @@ Matching uses stable IDs from Plex, never titles:
 - **Movies**: TMDB ID (Radarr's own key), otherwise IMDb ID.
 - **Shows**: TVDB ID (Sonarr's own key). If Plex has no TVDB ID (Plex is phasing out
   TheTVDB), the show's TMDB or IMDb ID is matched against the series list in Sonarr.
-- **Episodes**: TVDB episode ID, otherwise air date, otherwise season/episode numbers.
-  A match by numbers alone may be a different episode (Plex and Sonarr can use different
-  episode orderings), so it can protect an entry but never releases one in a monitored series.
+- **Episodes**:
+  1. TVDB episode ID.
+  2. TMDB episode ID, as soon as Sonarr reports TMDB IDs for episodes (Plex already provides
+     them), so matching keeps working when Sonarr moves to TMDB.
+  3. Backup when neither is available (for example if Plex drops TheTVDB entirely): the
+     season/episode number together with the air date.
+     - Number and air date agree (within a day, since TMDB and TVDB often differ by one):
+       a confident match.
+     - The number doesn't exist in Sonarr (the show is numbered differently) but the air date
+       matches exactly one episode: a confident match.
+     - Number and air date point at different episodes: no match, the entry is protected.
+     - Only the number matches (no usable air date): the match may be a different episode
+       under another ordering, so it can protect an entry but never releases one in a
+       monitored series.
 
 "Not found" only counts as *unmanaged* when it is reliable: the lookup used the app's own key
 (TMDB for Radarr, TVDB for Sonarr), or every movie/series in that instance has the ID that was
-searched for. Otherwise the entry is protected.
+searched for. If any mapped instance can't confirm, the entry is protected, even if another
+instance found it. Old Plex agents' episode IDs (`com.plexapp.agents.thetvdb://<show>/<season>/<episode>`)
+contain the show's ID, not the episode's, so they are not used as episode IDs.
 
 ### Final check
 
@@ -112,7 +125,8 @@ environment:
   them expects a replacement, the entry is protected.
 - Movie libraries must use Radarr instances and TV libraries Sonarr instances.
 - API keys are read from the environment variables you name (find them in Radarr/Sonarr under
-  Settings → General). A missing variable fails that library with an explicit message.
+  Settings → General). If one is missing, the container stops at startup with an explicit
+  message (and a scheduled run would fail that library).
 - Only read-only GET requests are made.
 
 ### `unmanaged_media`
@@ -138,6 +152,11 @@ Protection works with scheduled runs on its own. Together with
 [webhook-triggered cleanup](WEBHOOKS.md) you get the best of both: when the replacement is
 imported, the import webhook makes Dumpsterr wait until Plex attaches the new file to the
 existing entry, then empty the trash within seconds.
+
+While an entry waits for a download, webhook-triggered runs don't keep re-checking the library
+every few seconds: the next webhook (the import) or scheduled run checks again. When Radarr/Sonarr
+already have the new file and only Plex has to pick it up, the webhook keeps re-checking until it
+does.
 
 Typical replacement, step by step:
 

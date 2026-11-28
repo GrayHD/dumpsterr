@@ -3,6 +3,7 @@ from .protection import (
     ProtectionCheck,
     ProtectionConfigError,
     ProtectionSettings,
+    config_problems,
     trash_fingerprint
     )
 
@@ -11,5 +12,6 @@ __all__ = [
     'ProtectionCheck',
     'ProtectionConfigError',
     'ProtectionSettings',
+    'config_problems',
     'trash_fingerprint'
     ]
