@@ -32,8 +32,9 @@ echo "Permissions set. Running as dumpsterr user (UID 1000)..."
 echo "Running dumpsterr on startup..."
 cd /app
 
-gosu dumpsterr /usr/local/bin/python -u src/main.py
-EXIT_CODE=$?
+# "|| EXIT_CODE=$?" stops "set -e" from exiting before the exit code is handled below
+EXIT_CODE=0
+gosu dumpsterr /usr/local/bin/python -u src/main.py || EXIT_CODE=$?
 
 # Handle tri-state exit codes:
 # 0 = Success (all libraries processed)
