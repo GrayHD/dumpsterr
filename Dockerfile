@@ -100,6 +100,9 @@ ENV PYTHONUNBUFFERED=1
 # Force Python to write logs to stdout/stderr immediately
 ENV PYTHONIOENCODING=utf-8
 
+# Default port of the optional webhook server (webhook.port in config.yml)
+EXPOSE 8080
+
 # Health check to ensure the application is responsive
 # Checks if the cron process (supercronic) is running
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \

@@ -66,6 +66,25 @@ echo "Using cron schedule: '$CRON_SCHEDULE'"
 # Write the cron schedule to the crontab file
 echo "$CRON_SCHEDULE cd /app && /usr/local/bin/python src/main.py" > /app/crontab
 
+# Optional webhook server (webhook.enabled: true in config.yml). It runs next to
+# the cron scheduler; both share a run lock so cleanups never overlap.
+if gosu dumpsterr /usr/local/bin/python src/main.py --webhook-enabled; then
+    echo "Webhook enabled: starting cron scheduler and webhook server..."
+    gosu dumpsterr /usr/local/bin/supercronic -passthrough-logs /app/crontab &
+    CRON_PID=$!
+    gosu dumpsterr /usr/local/bin/python -u src/main.py --serve &
+    SERVER_PID=$!
+    # Forward stop signals (docker stop) to both processes
+    trap 'kill -TERM "$CRON_PID" "$SERVER_PID" 2>/dev/null' TERM INT
+    # If either process exits, stop the other and exit so Docker's restart policy can recover
+    PROCESS_EXIT=0
+    wait -n "$CRON_PID" "$SERVER_PID" || PROCESS_EXIT=$?
+    echo "A dumpsterr process exited (code $PROCESS_EXIT); stopping the container..."
+    kill -TERM "$CRON_PID" "$SERVER_PID" 2>/dev/null || true
+    wait || true
+    exit "$PROCESS_EXIT"
+fi
+
 # Start supercronic in foreground (handles scheduling)
 # Use -passthrough-logs to prevent wrapping each log line with cron metadata
 echo "Starting cron scheduler..."

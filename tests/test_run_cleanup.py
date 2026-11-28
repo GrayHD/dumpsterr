@@ -236,3 +236,31 @@ class TestMetricsCompatibility:
         summary = json.loads(metrics_file.read_text())['summary']
         assert summary['total_libraries_deferred'] == 1
         assert summary['total_libraries_failed'] == 0
+
+
+class TestCliModes:
+    """cli_main flags used by the container entrypoint."""
+
+    @patch('main.config.get_config')
+    def test_webhook_enabled_flag(self, mock_get_config):
+        mock_get_config.return_value = {'libraries': [], 'webhook': {'enabled': True}}
+        assert main_module.cli_main(['--webhook-enabled']) == 0
+        mock_get_config.return_value = {'libraries': []}
+        assert main_module.cli_main(['--webhook-enabled']) == 1
+
+    @patch('main.webhook.serve', return_value=0)
+    @patch('main.setup_logging')
+    @patch('main.config.get_config')
+    def test_serve_flag_starts_webhook_server(self, mock_get_config, mock_setup_logging, mock_serve):
+        mock_get_config.return_value = {'libraries': [], 'webhook': {'enabled': True}}
+        assert main_module.cli_main(['--serve']) == 0
+        mock_serve.assert_called_once()
+
+    @patch('main.run_cleanup', return_value=(0, {'Movies': {'status': 'emptied', 'reason': None}}))
+    def test_webhook_cleanup_callback(self, mock_run_cleanup):
+        run = main_module._webhook_cleanup({'libraries': []}, logging.getLogger('test'))
+        assert run(['Movies'], {'webhook_events': 1}) == {'Movies': {'status': 'emptied', 'reason': None}}
+        kwargs = mock_run_cleanup.call_args.kwargs
+        assert kwargs['library_names'] == ['Movies']
+        assert kwargs['trigger'] == 'webhook'
+        assert kwargs['run_details'] == {'webhook_events': 1}

@@ -12,6 +12,7 @@ import requests
 import config
 import filesystem
 import plex_client
+import webhook
 from observability import setup_logging, MetricsCollector
 from run_lock import RunLock
 
@@ -336,19 +337,38 @@ def main(config_data: dict, logger: Optional[logging.Logger] = None, metrics_col
     return exit_code
 
 
-def cli_main() -> int:
+def _webhook_cleanup(config_data: dict, logger: logging.Logger):
+    """Build the callback the webhook worker uses to run the pipeline for some libraries."""
+    def run(library_names: list[str], run_details: dict) -> dict[str, dict]:
+        _, statuses = run_cleanup(config_data, logger, MetricsCollector(), library_names=library_names,
+                                  trigger='webhook', run_details=run_details)
+        return statuses
+    return run
+
+
+def cli_main(argv: Optional[list[str]] = None) -> int:
     """CLI entry point - loads configuration and runs main application.
-    
+
+    Args:
+        argv: Command line arguments (default: ``sys.argv[1:]``).
+            ``--serve`` runs the long-running webhook server instead of a single run.
+            ``--webhook-enabled`` only reports, via the exit code (0 = yes, 1 = no),
+            whether the configuration enables the webhook server.
+
     Returns:
         Exit code: 0 for success, 1 for partial failures, 2 for complete failure.
     """
+    argv = sys.argv[1:] if argv is None else argv
     # Load configuration
     try:
         config_data = config.get_config()
     except (jsonschema.ValidationError, FileNotFoundError, PermissionError, IsADirectoryError) as e:
         print(f'Failed to load configuration: {e}')
         return 1
-    
+
+    if '--webhook-enabled' in argv:
+        return 0 if (config_data.get('webhook') or {}).get('enabled') else 1
+
     # Configure logging with optional JSON format and file rotation
     log_level = config_data.get('settings', {}).get('log_level', 'INFO')
     log_format = os.getenv('LOG_FORMAT', 'standard')  # 'standard' or 'json'
@@ -360,7 +380,10 @@ def cli_main() -> int:
         log_file=log_file
     )
     logger.debug(f'Configuration loaded: {config_data}')
-    
+
+    if '--serve' in argv:
+        return webhook.serve(config_data, logger, _webhook_cleanup(config_data, logger))
+
     # Initialize metrics collector
     metrics_collector = MetricsCollector()
 

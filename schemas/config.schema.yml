@@ -53,4 +53,62 @@ properties:
         description: Run every validation check and log what would happen, but never empty the trash
         default: false
     additionalProperties: false
+  webhook:
+    type: object
+    description: Optional HTTP endpoint that triggers cleanup on demand. The shared secret is read from the WEBHOOK_TOKEN environment variable.
+    properties:
+      enabled:
+        type: boolean
+        description: Run the webhook server alongside the cron schedule
+        default: false
+      host:
+        type: string
+        description: Interface to listen on
+        default: 0.0.0.0
+      port:
+        type: integer
+        description: TCP port to listen on
+        default: 8080
+        minimum: 1
+        maximum: 65535
+      debounce_seconds:
+        type: number
+        description: Wait this long after the last event for a library before checking Plex, to coalesce bursts
+        default: 5
+        minimum: 0
+      fast_retry_interval_seconds:
+        type: number
+        description: How often to re-check Plex during the fast retry window
+        default: 5
+        minimum: 1
+      fast_retry_window_seconds:
+        type: number
+        description: How long after the first event to re-check at the fast interval
+        default: 120
+        minimum: 0
+      retry_interval_seconds:
+        type: number
+        description: How often to re-check Plex after the fast window
+        default: 60
+        minimum: 1
+      retry_window_seconds:
+        type: number
+        description: Give up waiting for Plex this long after the first event; scheduled runs take over
+        default: 900
+        minimum: 0
+      path_mappings:
+        type: array
+        description: Rewrite path prefixes as Radarr/Sonarr/Autopulse report them (from) into the paths Plex sees (to)
+        items:
+          type: object
+          required:
+            - from
+            - to
+          properties:
+            from:
+              type: string
+            to:
+              type: string
+          additionalProperties: false
+    additionalProperties: false
 additionalProperties: false
