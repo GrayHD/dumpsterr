@@ -153,6 +153,16 @@ class TestMovieDecisions:
         assert protection(FakeArr(movies=[radarr_movie(monitored=False)])).check(
             FakePlex(trash=[movie_item()])).safe
 
+    @pytest.mark.parametrize('monitoring_fields', [{}, {'monitored': None}, {'monitored': 0}])
+    def test_incomplete_movie_monitoring_status_defers(self, monitoring_fields):
+        movie = radarr_movie()
+        del movie['monitored']
+        movie.update(monitoring_fields)
+        arr = FakeArr(movies=[movie])
+        check = protection(arr, max_protection_hours=0.5).check(FakePlex(trash=[movie_item()]))
+        assert not check.safe and check.retry
+        assert 'movie has missing or invalid monitored status' in check.reason
+
     def test_removed_from_radarr_is_allowed_by_default(self):
         assert protection(FakeArr(movies=[])).check(FakePlex(trash=[movie_item()])).safe
 
@@ -263,12 +273,21 @@ class TestEpisodeDecisions:
         assert not check.safe
         assert '"Breaking Bad" S01E03' in check.reason
 
-    def test_unmonitored_season_is_allowed(self):
+    def test_monitored_episode_in_unmonitored_season_is_protected(self):
         arr = self.sonarr(series=sonarr_series(season_monitored=False))
-        assert protection(arr, library='TV Shows').check(self.plex()).safe
+        check = protection(arr, library='TV Shows').check(self.plex())
+        assert not check.safe and 'monitored in sonarr' in check.reason
 
     def test_unmonitored_series_is_allowed(self):
         assert protection(self.sonarr(series=sonarr_series(monitored=False)), library='TV Shows').check(self.plex()).safe
+
+    @pytest.mark.parametrize('missing_status', ['series', 'episode'])
+    def test_incomplete_sonarr_monitoring_status_defers(self, missing_status):
+        records = {'series': sonarr_series(), 'episode': sonarr_episode()}
+        del records[missing_status]['monitored']
+        check = protection(self.sonarr(**records), library='TV Shows').check(self.plex())
+        assert not check.safe and check.retry
+        assert f'{missing_status} has missing or invalid monitored status' in check.reason
 
     def test_imported_but_not_attached_is_protected(self):
         check = protection(self.sonarr(sonarr_episode(has_file=True)), library='TV Shows').check(self.plex())
@@ -290,9 +309,10 @@ class TestEpisodeDecisions:
         check = protection(arr, library='TV Shows').check(self.plex(episode_item(tvdb=None)))
         assert not check.safe and 'only by season/episode number' in check.reason
 
-    def test_numbering_only_match_with_unmonitored_season_is_allowed(self):
+    def test_numbering_only_match_in_unmonitored_season_is_still_weak(self):
         arr = self.sonarr(sonarr_episode(monitored=False, tvdb=0), series=sonarr_series(season_monitored=False))
-        assert protection(arr, library='TV Shows').check(self.plex(episode_item(tvdb=None))).safe
+        check = protection(arr, library='TV Shows').check(self.plex(episode_item(tvdb=None)))
+        assert not check.safe and 'only by season/episode number' in check.reason
 
     def test_air_date_match_without_episode_id(self):
         """No TVDB episode ID: the air date identifies the episode even with different numbering."""
@@ -674,11 +694,11 @@ class TestEpisodeBackupMatching:
         assert self.run(episode_item(tvdb=None, aired='2008-02-11'),
                         sonarr_episode(monitored=False, tvdb=0, aired='2008-02-10')).safe
 
-    def test_number_and_date_disagree_is_protected(self):
-        """Review finding: a wrong air date must not release a monitored episode."""
+    @pytest.mark.parametrize('number_match_air_date', ['2008-02-11', '2008-02-17'])
+    def test_number_and_date_disagree_is_protected(self, number_match_air_date):
         check = self.run(episode_item(tvdb=None, aired='2008-02-10'),
-                         sonarr_episode(episode_id=1, tvdb=0, number=3, monitored=True, aired='2008-02-17'),
-                         sonarr_episode(episode_id=2, tvdb=0, number=2, monitored=False, aired='2008-02-10'))
+                         sonarr_episode(episode_id=1, tvdb=0, number=3, monitored=False, aired=number_match_air_date),
+                         sonarr_episode(episode_id=2, tvdb=0, number=2, monitored=True, aired='2008-02-10'))
         assert not check.safe and 'exactly one episode' in check.reason
 
     def test_date_only_when_numbering_differs(self):

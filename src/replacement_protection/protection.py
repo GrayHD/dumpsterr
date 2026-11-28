@@ -284,8 +284,9 @@ class LibraryProtection:
         if not matches:
             return self._unmanaged('Radarr')
         for client, movie in matches:
+            monitored = _require_monitored(client, movie, 'movie')
             has_file = bool(movie.get('hasFile')) or (movie.get('movieFileId') or 0) > 0
-            reason = self._decide(client, has_file, bool(movie.get('monitored')), item,
+            reason = self._decide(client, has_file, monitored, item,
                                   lambda: bool(client.get_movie_queue(movie['id'])))
             if reason:
                 return reason
@@ -346,10 +347,10 @@ class LibraryProtection:
         air_date = item.get('originallyAvailableAt')
         by_date = [e for e in episodes if air_date and e.get('airDate') == air_date]
         if len(by_number) == 1:
-            if _days_apart(by_number[0].get('airDate'), air_date) <= AIR_DATE_TOLERANCE_DAYS:
-                return by_number, False
             if by_date and by_number[0] not in by_date:
                 return by_number + by_date, False  # number and date disagree: ambiguous
+            if _days_apart(by_number[0].get('airDate'), air_date) <= AIR_DATE_TOLERANCE_DAYS:
+                return by_number, False
             return by_number, True
         if not by_number and len(by_date) == 1:
             return by_date, False
@@ -380,10 +381,9 @@ class LibraryProtection:
         if not matches:
             return self._unmanaged('Sonarr')
         for client, series, episode, weak in matches:
-            season_monitored = next((s.get('monitored', True) for s in series.get('seasons', [])
-                                     if s.get('seasonNumber') == episode.get('seasonNumber')), True)
-            series_monitored = bool(series.get('monitored')) and bool(season_monitored)
-            monitored = series_monitored and bool(episode.get('monitored'))
+            series_monitored = _require_monitored(client, series, 'series')
+            episode_monitored = _require_monitored(client, episode, 'episode')
+            monitored = series_monitored and episode_monitored
             has_file = bool(episode.get('hasFile')) or (episode.get('episodeFileId') or 0) > 0
             if weak and series_monitored and not (monitored or has_file):
                 # A number-only match may be a different episode; don't release a monitored
@@ -395,6 +395,14 @@ class LibraryProtection:
             if reason:
                 return reason
         return None
+
+
+def _require_monitored(client: ArrClient, record: dict, resource: str) -> bool:
+    monitored = record.get('monitored')
+    if not isinstance(monitored, bool):
+        raise ArrError(f'{client.name}: {resource} has missing or invalid monitored status')
+    return monitored
+
 
 def _days_apart(first: Optional[str], second: Optional[str]) -> float:
     """Days between two YYYY-MM-DD dates, or infinity if either is missing or invalid."""

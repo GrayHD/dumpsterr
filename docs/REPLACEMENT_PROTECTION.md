@@ -39,8 +39,8 @@ Other libraries are processed normally. Once the replacement is imported and Ple
 it to the existing entry, the next run (a scheduled run, or a webhook; see below) empties the
 trash and only the stale version is removed; the entry keeps its date added.
 
-For Sonarr an episode counts as monitored only if the series, its season and the episode are
-all monitored.
+Sonarr uses the series and episode monitoring flags to decide whether to look for a missing
+episode. An individually monitored episode stays protected even when its season is unmonitored.
 
 ### Matching
 
@@ -55,8 +55,8 @@ Matching uses stable IDs from Plex, never titles:
      them), so matching keeps working when Sonarr moves to TMDB.
   3. Backup when neither is available (for example if Plex drops TheTVDB entirely): the
      season/episode number together with the air date.
-     - Number and air date agree (within a day, since TMDB and TVDB often differ by one):
-       a confident match.
+     - Number and air date agree: a confident match. A one-day difference is allowed when
+       the exact air date does not identify another episode.
      - The number doesn't exist in Sonarr (the show is numbered differently) but the air date
        matches exactly one episode: a confident match.
      - Number and air date point at different episodes: no match, the entry is protected.
