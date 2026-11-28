@@ -33,6 +33,12 @@ properties:
           default: 90
           minimum: 0
           maximum: 100
+        arr:
+          type: array
+          description: Names of the Radarr/Sonarr instances (from arr.instances) that manage this library. Enables replacement protection for it.
+          minItems: 1
+          items:
+            type: string
       additionalProperties: false
   settings:
     type: object
@@ -109,6 +115,61 @@ properties:
               type: string
             to:
               type: string
+          additionalProperties: false
+    additionalProperties: false
+  arr:
+    type: object
+    description: Radarr/Sonarr instances used by replacement protection
+    required:
+      - instances
+    properties:
+      unmanaged_media:
+        type: string
+        description: What to do with a fully trashed entry that no mapped instance manages (allow = clean up normally, protect = keep it)
+        enum:
+          - allow
+          - protect
+        default: allow
+      max_protection_hours:
+        type:
+          - number
+          - "null"
+        description: Stop protecting an entry this many hours after Plex trashed it, unless it is in the download queue (default null = protect until resolved)
+        exclusiveMinimum: 0
+        default: null
+      timeout_seconds:
+        type: number
+        description: Timeout for each Radarr/Sonarr API request
+        minimum: 1
+        default: 10
+      instances:
+        type: array
+        minItems: 1
+        items:
+          type: object
+          required:
+            - name
+            - type
+            - url
+            - api_key_env
+          properties:
+            name:
+              type: string
+              minLength: 1
+              description: Name referenced by libraries[].arr
+            type:
+              type: string
+              enum:
+                - radarr
+                - sonarr
+            url:
+              type: string
+              pattern: "^https?://"
+              description: Base URL, e.g. http://radarr:7878
+            api_key_env:
+              type: string
+              pattern: "^[A-Za-z_][A-Za-z0-9_]*$"
+              description: Name of the environment variable that holds the API key
           additionalProperties: false
     additionalProperties: false
 additionalProperties: false

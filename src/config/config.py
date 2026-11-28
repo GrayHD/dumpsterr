@@ -43,6 +43,27 @@ def _validate_schema(config: dict, schema_path: str = 'schemas/config.schema.yml
     schema_data = _get_yaml(schema_path)
     jsonschema.validate(instance=config, schema=schema_data)
 
+def _validate_references(config: dict) -> None:
+    """Check cross-references the JSON schema cannot express.
+
+    Args:
+        config: Configuration data that already passed schema validation.
+
+    Raises:
+        ValueError: If Arr instance names are duplicated or a library refers to an unknown instance.
+    """
+    names = [instance['name'] for instance in (config.get('arr') or {}).get('instances', [])]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError(f'Duplicate Arr instance names: {", ".join(duplicates)}')
+    for library in config.get('libraries', []):
+        unknown = [name for name in library.get('arr', []) if name not in names]
+        if unknown:
+            raise ValueError(
+                f'Library "{library["name"]}" refers to unknown Arr instance(s) {", ".join(unknown)}; '
+                f'define them under arr.instances'
+            )
+
 def get_config(config_path: str = 'data/config.yml') -> dict:
     """Load and validate the configuration file.
     
@@ -54,7 +75,9 @@ def get_config(config_path: str = 'data/config.yml') -> dict:
         
     Raises:
         jsonschema.ValidationError: If the configuration does not conform to the schema.
+        ValueError: If the configuration refers to undefined Arr instances.
     """
     config = _get_yaml(config_path)
     _validate_schema(config)
+    _validate_references(config)
     return config

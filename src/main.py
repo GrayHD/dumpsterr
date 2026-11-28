@@ -14,6 +14,7 @@ import filesystem
 import plex_client
 import webhook
 from observability import setup_logging, MetricsCollector
+from replacement_protection import LibraryProtection
 from run_lock import RunLock, RunLockTimeout
 
 DEFAULT_MIN_FILES = 0
@@ -123,7 +124,8 @@ def _set_status(library: dict, status: str, reason: Optional[str] = None, retry:
     library['retry'] = retry
     return status in (STATUS_EMPTIED, STATUS_DRY_RUN)
 
-def process_library(plex: plex_client.PlexClient, library: dict, logger: logging.Logger, dry_run: bool = False) -> bool:
+def process_library(plex: plex_client.PlexClient, library: dict, logger: logging.Logger, dry_run: bool = False,
+                    protection: Optional[LibraryProtection] = None) -> bool:
     """Process a single library: validate and empty trash if checks pass.
     
     The outcome is also recorded in ``library['status']`` (one of the ``STATUS_*``
@@ -134,6 +136,7 @@ def process_library(plex: plex_client.PlexClient, library: dict, logger: logging
         library: Library configuration dictionary.
         logger: Logger instance.
         dry_run: Run every check but do not empty the trash.
+        protection: Optional replacement protection for this library.
         
     Returns:
         True if successful (or would have been, in dry-run mode), False otherwise.
@@ -166,9 +169,20 @@ def process_library(plex: plex_client.PlexClient, library: dict, logger: logging
     if is_refreshing:
         logger.warning(f'Section "{section_name}" is currently refreshing. Skipping trash emptying.')
         return _set_status(library, STATUS_DEFERRED, 'Plex is scanning the library')
+    if protection is not None:
+        check = protection.check(plex)
+        if not check.safe:
+            logger.warning(f'Replacement protection is deferring trash emptying for library "{section_name}": {check.reason}.')
+            return _set_status(library, STATUS_DEFERRED, check.reason)
+        logger.info(f'Replacement protection: no entries in library "{section_name}" are awaiting replacement.')
     if dry_run:
         logger.info(f'Dry run: all validation checks passed for library "{library["name"]}". Trash would be emptied.')
         return _set_status(library, STATUS_DRY_RUN)
+    # Re-validate right before the destructive call: a scan or new deletion since the
+    # protection check could add entries that were never evaluated.
+    if protection is not None and not protection.unchanged(plex, check.fingerprint):
+        logger.warning(f'Plex trash for library "{section_name}" changed during validation. Skipping trash emptying.')
+        return _set_status(library, STATUS_DEFERRED, 'Plex trash changed during validation')
     logger.info(f'All validation checks passed for library "{library["name"]}". Emptying trash...')
     success = plex.empty_section_trash(section_key)
     if success:
@@ -277,7 +291,8 @@ def _run_cleanup(
         actual_percentage = (actual_file_count / expected_media_count * 100) if expected_media_count > 0 else 0
 
         try:
-            success = process_library(plex, library, logger, dry_run=dry_run)
+            protection = LibraryProtection.for_library(config_data, library)
+            success = process_library(plex, library, logger, dry_run=dry_run, protection=protection)
         except (requests.exceptions.RequestException, ValueError) as e:
             logger.error(f'Error while processing library "{library["name"]}": {e}')
             success = _set_status(library, STATUS_FAILED, str(e))
@@ -393,7 +408,7 @@ def cli_main(argv: Optional[list[str]] = None) -> int:
     # Load configuration
     try:
         config_data = config.get_config()
-    except (jsonschema.ValidationError, FileNotFoundError, PermissionError, IsADirectoryError) as e:
+    except (jsonschema.ValidationError, FileNotFoundError, PermissionError, IsADirectoryError, ValueError) as e:
         print(f'Failed to load configuration: {e}')
         return 1
 
