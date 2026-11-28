@@ -24,6 +24,9 @@ class TestRadarrPayloads:
         assert event.guids == ['tmdb://10378', 'imdb://tt1254207']
         assert event.ignored_reason is None
 
+    def test_import_carries_movie_folder(self):
+        assert parse_payload(payloads.radarr_download()).media_folders == ['/movies/Big Buck Bunny (2008)']
+
     def test_fresh_import(self):
         event = parse_payload(payloads.radarr_download(old=()))
         assert len(event.added_paths) == 1
@@ -72,6 +75,18 @@ class TestSonarrPayloads:
         assert event.added_paths == ['/tv/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E03.mkv']
         assert event.removed_paths == ['/tv/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E03 SDTV.mkv']
         assert event.guids == ['tvdb://349235']
+
+    def test_import_carries_folder_and_numbers(self):
+        """Used to recognize the episode in Plex when Plex has no TVDB IDs."""
+        event = parse_payload(payloads.sonarr_download())
+        assert event.media_folders == ['/tv/Breaking Bad (2008)']
+        assert event.episodes == [(1, 3)]
+
+    def test_episode_numbers_are_validated(self):
+        body = payloads.sonarr_download()
+        body['episodes'] = [{'seasonNumber': False, 'episodeNumber': 3}, {'seasonNumber': 0, 'episodeNumber': 2},
+                            {'seasonNumber': '1', 'episodeNumber': 4}]
+        assert parse_payload(body).episodes == [(0, 2)]
 
     def test_import_complete_with_episode_files(self):
         event = parse_payload(payloads.sonarr_import_complete())

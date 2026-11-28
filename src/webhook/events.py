@@ -43,6 +43,10 @@ class WebhookEvent:
         hint_paths: Paths only used to find the library.
         guids: External IDs (``tmdb://603``, ``imdb://tt0133093``, ``tvdb://12345``) of
             the imported movie or episodes, used to find them in the Plex trash.
+        media_folders: Movie or series folder of an import, used to find it in the Plex
+            trash when Plex has none of the external IDs (e.g. no TVDB IDs).
+        episodes: ``(season, episode)`` numbers of imported episodes, used with
+            ``media_folders`` for the same purpose.
         ignored_reason: Set when the event needs no cleanup.
         is_test: The sender's connection test.
         received_at: Wall-clock receipt time.
@@ -55,6 +59,8 @@ class WebhookEvent:
     added_paths: list = field(default_factory=list)
     hint_paths: list = field(default_factory=list)
     guids: list = field(default_factory=list)
+    media_folders: list = field(default_factory=list)
+    episodes: list = field(default_factory=list)
     ignored_reason: Optional[str] = None
     is_test: bool = False
     received_at: float = field(default_factory=time.time)
@@ -62,7 +68,7 @@ class WebhookEvent:
     @property
     def all_paths(self) -> list:
         """Every path in the event, used to find the affected libraries."""
-        return self.removed_paths + self.removed_folders + self.added_paths + self.hint_paths
+        return self.removed_paths + self.removed_folders + self.added_paths + self.media_folders + self.hint_paths
 
     def describe(self) -> str:
         """Short human-readable summary for logs."""
@@ -102,6 +108,10 @@ def _list(value: Any, name: str) -> list:
     return value
 
 
+def _positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _file_path(file_obj: Any) -> Optional[str]:
     return _path(_get(file_obj, 'path'))
 
@@ -110,11 +120,12 @@ def _parse_radarr(body: dict, event_type: str) -> WebhookEvent:
     movie = _get(body, 'movie')
     event = WebhookEvent('radarr', event_type)
     tmdb_id, imdb_id = _get(movie, 'tmdbId'), _get(movie, 'imdbId')
-    if isinstance(tmdb_id, int) and not isinstance(tmdb_id, bool) and tmdb_id > 0:
+    if _positive_int(tmdb_id):
         event.guids.append(f'tmdb://{tmdb_id}')
     if isinstance(imdb_id, str) and imdb_id.startswith('tt'):
         event.guids.append(f'imdb://{imdb_id}')
     if event_type == 'Download':
+        event.media_folders = _paths([_get(movie, 'folderPath')])
         event.added_paths = _paths([_file_path(_get(body, 'movieFile'))])
         event.removed_paths = _paths([_file_path(f) for f in _list(_get(body, 'deletedFiles'), 'deletedFiles')])
     elif event_type == 'MovieFileDelete':
@@ -136,9 +147,13 @@ def _parse_sonarr(body: dict, event_type: str) -> WebhookEvent:
     event = WebhookEvent('sonarr', event_type)
     for episode in _list(_get(body, 'episodes'), 'episodes'):
         tvdb_id = _get(episode, 'tvdbId')
-        if isinstance(tvdb_id, int) and not isinstance(tvdb_id, bool) and tvdb_id > 0:
+        if _positive_int(tvdb_id):
             event.guids.append(f'tvdb://{tvdb_id}')
+        season, number = _get(episode, 'seasonNumber'), _get(episode, 'episodeNumber')
+        if _positive_int(number) and (_positive_int(season) or (season == 0 and not isinstance(season, bool))):
+            event.episodes.append((season, number))
     if event_type == 'Download':
+        event.media_folders = _paths([_get(series, 'path')])
         # Per-file imports send "episodeFile"; the "import complete" variant sends "episodeFiles"
         files = [_get(body, 'episodeFile')] + _list(_get(body, 'episodeFiles'), 'episodeFiles')
         event.added_paths = _paths([_file_path(f) for f in files])

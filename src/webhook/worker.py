@@ -63,7 +63,28 @@ class _Expectation:
     removed: list = field(default_factory=list)
     removed_folders: list = field(default_factory=list)
     guids: set = field(default_factory=set)
+    folders: list = field(default_factory=list)  # movie/series folders of imports, in Plex paths
+    episodes: set = field(default_factory=set)   # (season, episode) of imported episodes
     has_imports: bool = False
+
+    def matches_import(self, item: dict, library_roots: list) -> bool:
+        """True if a Plex trash entry is the movie/episode this event imported.
+
+        External IDs are tried first. Without them (for example if Plex stops providing
+        TVDB IDs), the entry must be in the import's movie/series folder and, for TV, have
+        the same season and episode numbers. A folder that is a library root folder (flat
+        layouts) is too broad to identify anything and is ignored.
+        """
+        if _item_guids(item) & self.guids:
+            return True
+        folders = [f for f in self.folders if not any(normalize(f) == normalize(root) for root in library_roots)]
+        files = [part.get('file', '') for media in item.get('Media', []) for part in media.get('Part', [])]
+        if not any(is_under(file, folder) for file in files if file for folder in folders):
+            return False
+        if self.episodes:
+            return (item.get('parentIndex'), item.get('index')) in self.episodes
+        return item.get('type') != 'episode'
+
 
 
 @dataclass
@@ -154,6 +175,11 @@ class CleanupWorker:
             expectation, _ = library_for(path)
             if expectation:
                 expectation.has_imports = True
+                expectation.episodes.update(event.episodes)
+        for path in event.media_folders:
+            expectation, plex_path = library_for(path)
+            if expectation:
+                expectation.folders.append(plex_path)
         for path in event.hint_paths:
             library_for(path)
         if unmatched:
@@ -195,7 +221,8 @@ class CleanupWorker:
             return None  # let the pipeline report the missing library
         if section.get('refreshing'):
             return 'Plex is scanning the library'
-        needs_trash = any(e.removed or e.removed_folders or (e.has_imports and e.guids) for e in expectations)
+        needs_trash = any(e.removed or e.removed_folders or (e.has_imports and (e.guids or e.folders))
+                          for e in expectations)
         if not needs_trash:
             return None
         try:
@@ -214,9 +241,9 @@ class CleanupWorker:
             for folder in expectation.removed_folders:
                 if not any(is_under(f, folder) for f in trashed_files):
                     return f'waiting for Plex to mark files in {folder} as removed'
-            if expectation.has_imports and expectation.guids:
+            if expectation.has_imports:
                 for item in items:
-                    if _item_guids(item) & expectation.guids and is_fully_trashed(item):
+                    if is_fully_trashed(item) and expectation.matches_import(item, section.get('locations', [])):
                         return f'replacement for "{item.get("title")}" not yet recognized by Plex'
         return None
 

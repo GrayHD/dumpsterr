@@ -195,6 +195,46 @@ class TestReadiness:
         h.step(5)
         assert [r[0] for r in h.runs] == [['TV Shows']]
 
+    def test_episode_without_tvdb_ids_matched_by_folder_and_numbers(self):
+        """If Plex stops providing TVDB IDs, the series folder plus SxxEyy still identifies the episode."""
+        h = Harness()
+        episode = {'type': 'episode', 'title': 'x', 'parentIndex': 1, 'index': 3, 'Guid': [{'id': 'tmdb://62087'}],
+                   'deletedAt': 1, 'Media': [{'deletedAt': 1, 'Part': [
+                       {'file': '/data/tv/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E03 SDTV.mkv'}]}]}
+        h.plex.trash['2'] = [episode]
+        h.submit(payloads.sonarr_download(old=()))
+        h.step(5)
+        assert h.runs == []  # recognized as the imported episode, still fully trashed
+        episode.pop('deletedAt')
+        episode['Media'].append({'Part': [{'file': '/data/tv/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E03.mkv'}]})
+        h.step(5)
+        assert len(h.runs) == 1
+
+    def test_other_episode_in_same_folder_does_not_match(self):
+        h = Harness()
+        h.plex.trash['2'] = [{'type': 'episode', 'title': 'x', 'parentIndex': 1, 'index': 7, 'Guid': [], 'deletedAt': 1,
+                              'Media': [{'deletedAt': 1, 'Part': [{'file': '/data/tv/Breaking Bad (2008)/Season 01/e7.mkv'}]}]}]
+        h.submit(payloads.sonarr_download(old=()))
+        h.step(5)
+        assert len(h.runs) == 1
+
+    def test_movie_without_ids_matched_by_folder(self):
+        h = Harness()
+        h.plex.trash['1'] = [trashed_movie((f'{BBB}/Big Buck Bunny (2008).mkv', True), guids=('local://12',))]
+        h.submit(payloads.radarr_download(old=()))
+        h.step(5)
+        assert h.runs == []
+
+    def test_flat_library_root_is_not_a_movie_folder(self):
+        h = Harness()
+        h.plex.trash['1'] = [trashed_movie((f'{MOVIES_ROOT}/Other.mkv', True), guids=('local://12',))]
+        body = payloads.radarr_download(old=())
+        body['movie']['folderPath'] = '/movies'
+        body['movieFile']['path'] = '/movies/Big Buck Bunny (2008) Bluray-1080p.mkv'
+        h.submit(body)
+        h.step(5)
+        assert len(h.runs) == 1
+
     def test_waits_while_plex_is_scanning(self):
         h = Harness()
         h.plex.sections['Movies']['refreshing'] = True
