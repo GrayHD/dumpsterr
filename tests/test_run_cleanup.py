@@ -256,11 +256,82 @@ class TestCliModes:
         assert main_module.cli_main(['--serve']) == 0
         mock_serve.assert_called_once()
 
+    @patch('main.config.get_config')
     @patch('main.run_cleanup', return_value=(0, {'Movies': {'status': 'emptied', 'reason': None}}))
-    def test_webhook_cleanup_callback(self, mock_run_cleanup):
-        run = main_module._webhook_cleanup({'libraries': []}, logging.getLogger('test'))
+    def test_webhook_cleanup_callback(self, mock_run_cleanup, mock_get_config):
+        mock_get_config.return_value = {'libraries': [{'name': 'Movies', 'path': '/m'}]}
+        run = main_module._webhook_cleanup(logging.getLogger('test'))
         assert run(['Movies'], {'webhook_events': 1}) == {'Movies': {'status': 'emptied', 'reason': None}}
         kwargs = mock_run_cleanup.call_args.kwargs
         assert kwargs['library_names'] == ['Movies']
         assert kwargs['trigger'] == 'webhook'
         assert kwargs['run_details'] == {'webhook_events': 1}
+
+    @patch('main.config.get_config')
+    @patch('main.run_cleanup', return_value=(0, {}))
+    def test_webhook_run_uses_current_config(self, mock_run_cleanup, mock_get_config):
+        """Turning on dry_run without a restart applies to the next webhook run."""
+        run = main_module._webhook_cleanup(logging.getLogger('test'))
+        mock_get_config.return_value = {'libraries': [{'name': 'Movies', 'path': '/m'}], 'settings': {'dry_run': True}}
+        run(['Movies'], {})
+        assert mock_run_cleanup.call_args.args[0]['settings']['dry_run'] is True
+
+    @patch('main.config.get_config', side_effect=ValueError('bad reference'))
+    @patch('main.run_cleanup')
+    def test_webhook_run_skipped_when_config_breaks(self, mock_run_cleanup, mock_get_config):
+        run = main_module._webhook_cleanup(logging.getLogger('test'))
+        result = run(['Movies'], {})
+        assert result['Movies']['status'] == 'failed'
+        assert result['Movies']['retry'] is False
+        assert 'could not be reloaded' in result['Movies']['reason']
+        mock_run_cleanup.assert_not_called()
+
+    @patch('main.config.get_config', return_value={'libraries': []})
+    @patch('main.run_cleanup', return_value=(0, {}))
+    def test_webhook_run_for_removed_library(self, mock_run_cleanup, mock_get_config):
+        result = main_module._webhook_cleanup(logging.getLogger('test'))(['Movies'], {})
+        assert result['Movies'] == {'status': 'failed', 'reason': 'library is no longer configured', 'retry': False}
+
+    @patch('main.config.get_config')
+    def test_check_config(self, mock_get_config, monkeypatch, capsys):
+        mock_get_config.return_value = {'libraries': []}
+        assert main_module.cli_main(['--check-config']) == 0
+        mock_get_config.return_value = {'libraries': [], 'webhook': {'enabled': True}}
+        monkeypatch.delenv('WEBHOOK_TOKEN', raising=False)
+        assert main_module.cli_main(['--check-config']) == 1
+        assert 'WEBHOOK_TOKEN must be set' in capsys.readouterr().out
+        monkeypatch.setenv('WEBHOOK_TOKEN', 'x' * 20)
+        mock_get_config.return_value = {'libraries': [], 'webhook': {
+            'enabled': True, 'fast_retry_window_seconds': 300, 'retry_window_seconds': 60}}
+        assert main_module.cli_main(['--check-config']) == 1
+
+    @patch('main.config.get_config', side_effect=FileNotFoundError('no config'))
+    def test_check_config_load_failure(self, mock_get_config):
+        assert main_module.cli_main(['--check-config']) == 1
+
+
+@patch('main.plex_client.PlexClient')
+class TestRetryFlag:
+    def test_retry_flag_only_reported_when_false(self, mock_plex_class, test_files_dir, plex_env, monkeypatch):
+        mock_plex_class.return_value = _mock_plex(refreshing=True)
+        config_data = {'libraries': [{'name': 'Movies', 'path': test_files_dir, 'min_threshold': 0}]}
+        _, statuses = main_module.run_cleanup(config_data, logging.getLogger('test'))
+        assert 'retry' not in statuses['Movies']  # scanning is temporary: retry
+
+        original = main_module.process_library
+
+        def not_retryable(plex, library, logger, **kwargs):
+            return main_module._set_status(library, main_module.STATUS_DEFERRED, 'waiting for a download', retry=False)
+        monkeypatch.setattr(main_module, 'process_library', not_retryable)
+        _, statuses = main_module.run_cleanup(config_data, logging.getLogger('test'))
+        assert statuses['Movies'] == {'status': 'deferred', 'reason': 'waiting for a download', 'retry': False}
+        monkeypatch.setattr(main_module, 'process_library', original)
+
+    def test_other_timeouts_are_not_lock_contention(self, mock_plex_class, test_files_dir, plex_env):
+        """A TimeoutError from inside a run is a failure of the run, not 'another run holds the lock'."""
+        plex = _mock_plex()
+        plex.get_library_sections.side_effect = TimeoutError('NFS stalled')
+        mock_plex_class.return_value = plex
+        config_data = {'libraries': [{'name': 'Movies', 'path': test_files_dir, 'min_threshold': 0}]}
+        with pytest.raises(TimeoutError, match='NFS stalled'):
+            main_module.run_cleanup(config_data, logging.getLogger('test'))

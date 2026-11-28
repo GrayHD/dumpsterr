@@ -32,6 +32,13 @@ class TestRadarrPayloads:
         assert len(event.added_paths) == 1
         assert event.removed_paths == []
 
+    def test_delete_for_upgrade_is_only_a_library_hint(self):
+        """The upgrade's Download event lists the replaced file; waiting on this one could stall."""
+        event = parse_payload(payloads.radarr_file_delete(reason='upgrade'))
+        assert event.removed_paths == []
+        assert event.hint_paths == ['/movies/Big Buck Bunny (2008)/Big Buck Bunny (2008).mkv']
+        assert parse_payload(payloads.sonarr_file_delete(reason='Upgrade')).removed_paths == []
+
     def test_file_delete(self):
         event = parse_payload(payloads.radarr_file_delete())
         assert event.removed_paths == ['/movies/Big Buck Bunny (2008)/Big Buck Bunny (2008).mkv']
@@ -75,6 +82,11 @@ class TestSonarrPayloads:
         assert event.added_paths == ['/tv/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E03.mkv']
         assert event.removed_paths == ['/tv/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E03 SDTV.mkv']
         assert event.guids == ['tvdb://349235']
+
+    def test_tmdb_episode_ids_are_used_when_sonarr_sends_them(self):
+        body = payloads.sonarr_download()
+        body['episodes'][0]['tmdbId'] = 62087
+        assert parse_payload(body).guids == ['tvdb://349235', 'tmdb://62087']
 
     def test_import_carries_folder_and_numbers(self):
         """Used to recognize the episode in Plex when Plex has no TVDB IDs."""
@@ -130,6 +142,7 @@ class TestOtherPayloads:
         ({'path': '/etc/passwd'}, 'Unrecognized payload fields'),
         ({'library': ''}, 'non-empty strings'),
         ({'libraries': 'Movies'}, 'must be a list'),
+        ({'libraries': []}, 'must not be empty'),
         ({'eventType': 'Download', 'movie': {}, 'movieFile': {'path': 7}}, 'File paths'),
         ({'eventType': 'Download', 'movie': {}, 'deletedFiles': {'path': '/x'}}, 'must be a list'),
         ({'events': [{'event': 'processed', 'files': ['/x\x00y']}]}, 'File paths'),

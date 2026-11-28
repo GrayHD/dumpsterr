@@ -8,7 +8,10 @@ from .paths import (
     map_path
     )
 from .server import WebhookServer
-from .service import serve
+from .service import (
+    serve,
+    validate_settings
+    )
 from .worker import (
     CleanupWorker,
     WebhookSettings
@@ -23,5 +26,6 @@ __all__ = [
     'find_library',
     'map_path',
     'parse_payload',
-    'serve'
+    'serve',
+    'validate_settings'
     ]

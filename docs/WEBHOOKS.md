@@ -72,8 +72,11 @@ services:
     #   - "8080:8080"
 ```
 
-Changes to `config.yml` take effect for scheduled runs immediately, but the webhook server
-reads the configuration once at startup: restart the container after editing it.
+Every webhook-triggered run reloads `config.yml`, so changes to libraries, thresholds or
+`dry_run` apply to webhook runs right away, just like scheduled runs. If the file no longer
+loads, webhook runs are skipped (never run with the old settings). Settings of the webhook
+server itself (the `webhook` section and `WEBHOOK_TOKEN`) are read at startup: restart the
+container after changing them.
 
 ### Path mappings
 
@@ -116,6 +119,8 @@ In Radarr/Sonarr go to **Settings → Connect → + → Webhook**:
   (or, on versions with a *Headers* field, add `X-Api-Key` = your token instead)
 - **Notification triggers**: On File Import, On File Upgrade, On Rename,
   On Movie/Series Delete, On Movie/Episode File Delete, On Movie/Episode File Delete For Upgrade.
+  (A delete *for upgrade* is only used to find the library; the upgrade's import event lists the
+  replaced files.)
   For Sonarr also On Import Complete.
 
 Use **Test**: Dumpsterr acknowledges the test without running anything.
@@ -158,15 +163,21 @@ curl -X POST -H "X-Api-Key: $WEBHOOK_TOKEN" -H "Content-Type: application/json" 
 
 ## How it runs in the container
 
-With `webhook.enabled: true` the entrypoint still runs Dumpsterr once at startup, then starts
-the cron scheduler **and** the webhook server. If either process stops, the container exits so
+Before anything runs, the entrypoint checks the configuration and environment (including
+`WEBHOOK_TOKEN` and the `webhook` settings) and stops the container with a clear error if they
+are invalid. With `webhook.enabled: true` it then runs Dumpsterr once at startup and starts the
+cron scheduler **and** the webhook server. If either process stops, the container exits so
 Docker's restart policy can restart it. Without the webhook, startup is unchanged.
+
+With the webhook enabled, prefer Docker's logging driver over `LOG_FILE`: the webhook server and
+the scheduled runs are separate processes, and both rotating the same log file can lose lines.
 
 ## Security
 
 - The endpoint is meant for a private Docker network or LAN. Do not expose it to the internet.
 - The server is built on Python's standard library `http.server`; it enforces authentication,
-  a body size limit and timeouts, but it is not a hardened public web server.
+  a body size limit and timeouts, but it is not a hardened public web server. For example, a
+  client that sends a request extremely slowly keeps a connection open until it finishes.
 - The token is never logged. Request lines are not logged at all, so a `?token=` URL does not
   leak into Dumpsterr's logs (it is still stored in the sender's configuration).
 
@@ -179,4 +190,7 @@ Docker's restart policy can restart it. Without the webhook, startup is unchange
   run would.
 - Pending webhook requests are kept in memory. After a restart the startup run processes
   all libraries, and scheduled runs cover anything left.
+- A library that is deferred because it is waiting on something that cannot change soon (for
+  example replacement protection waiting for a download) is not re-run every few seconds; the
+  next webhook or scheduled run checks it again.
 - Detecting the library relies on path mappings and on Plex's library root folders.

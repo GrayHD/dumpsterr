@@ -13,6 +13,20 @@ from .worker import CleanupWorker, WebhookSettings
 MIN_TOKEN_LENGTH = 16
 
 
+def validate_settings(config_data: dict) -> list[str]:
+    """Problems with the webhook configuration and environment (empty if valid or disabled)."""
+    if not (config_data.get('webhook') or {}).get('enabled'):
+        return []
+    problems = []
+    try:
+        WebhookSettings.from_config(config_data)
+    except (TypeError, ValueError) as e:
+        problems.append(f'invalid webhook configuration: {e}')
+    if not os.getenv('WEBHOOK_TOKEN'):
+        problems.append('WEBHOOK_TOKEN must be set when webhook.enabled is true')
+    return problems
+
+
 def serve(config_data: dict, logger: logging.Logger, run_cleanup: Callable[[list, dict], dict],
           stop: threading.Event = None) -> int:
     """Run the webhook server until SIGTERM/SIGINT (or ``stop`` is set).
@@ -27,18 +41,16 @@ def serve(config_data: dict, logger: logging.Logger, run_cleanup: Callable[[list
     Returns:
         Exit code: 0 after a clean shutdown, 1 for configuration errors.
     """
-    try:
-        settings = WebhookSettings.from_config(config_data)
-    except (TypeError, ValueError) as e:
-        logger.error(f'Invalid webhook configuration: {e}')
-        return 1
-    if not settings.enabled:
+    if not (config_data.get('webhook') or {}).get('enabled'):
         logger.error('The webhook server was started but webhook.enabled is not true in the configuration.')
         return 1
-    token = os.getenv('WEBHOOK_TOKEN', '')
-    if not token:
-        logger.error('WEBHOOK_TOKEN must be set when webhook.enabled is true.')
+    problems = validate_settings(config_data)
+    for problem in problems:
+        logger.error(f'Cannot start the webhook server: {problem}.')
+    if problems:
         return 1
+    settings = WebhookSettings.from_config(config_data)
+    token = os.getenv('WEBHOOK_TOKEN', '')
     if len(token) < MIN_TOKEN_LENGTH:
         logger.warning(f'WEBHOOK_TOKEN is shorter than {MIN_TOKEN_LENGTH} characters; use a long random value.')
 

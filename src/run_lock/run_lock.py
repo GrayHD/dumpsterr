@@ -19,6 +19,10 @@ DEFAULT_LOCK_FILE = os.path.join(tempfile.gettempdir(), 'dumpsterr.lock')
 DEFAULT_TIMEOUT_SECONDS = 900
 
 
+class RunLockTimeout(TimeoutError):
+    """Another run held the lock for longer than the timeout."""
+
+
 def get_lock_file() -> str:
     """Return the lock file path, overridable with the DUMPSTERR_LOCK_FILE environment variable."""
     return os.getenv('DUMPSTERR_LOCK_FILE') or DEFAULT_LOCK_FILE
@@ -62,7 +66,7 @@ class RunLock:
         """Wait for and take the lock.
 
         Raises:
-            TimeoutError: If another run held the lock for longer than ``timeout``.
+            RunLockTimeout: If another run held the lock for longer than ``timeout``.
         """
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = open(self.path, 'a+')
@@ -71,7 +75,7 @@ class RunLock:
             if time.monotonic() >= deadline:
                 self._file.close()
                 self._file = None
-                raise TimeoutError(f'Another cleanup run held "{self.path}" for more than {self.timeout} seconds')
+                raise RunLockTimeout(f'Another cleanup run held "{self.path}" for more than {self.timeout} seconds')
             time.sleep(self.poll_interval)
 
     def release(self) -> None:

@@ -3,7 +3,7 @@ Tests for the cross-process run lock.
 """
 import pytest
 
-from run_lock import RunLock
+from run_lock import RunLock, RunLockTimeout
 
 
 class TestRunLock:
@@ -19,7 +19,7 @@ class TestRunLock:
     def test_second_holder_times_out(self, tmp_path):
         path = str(tmp_path / 'lock')
         with RunLock(path):
-            with pytest.raises(TimeoutError, match='more than'):
+            with pytest.raises(RunLockTimeout, match='more than'):
                 RunLock(path, timeout=0.2, poll_interval=0.05).acquire()
 
     def test_release_without_acquire_is_noop(self, tmp_path):

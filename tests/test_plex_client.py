@@ -767,3 +767,43 @@ class TestIsFullyTrashed:
 
     def test_no_media(self):
         assert not plex_module.is_fully_trashed({'Media': []})
+
+
+class TestReviewHardening:
+    """Destructive calls are never retried; paging detects a changing trash."""
+
+    def test_empty_trash_is_not_retried(self):
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+        retries = client.session.get_adapter('http://localhost:32400').max_retries
+        assert 'PUT' not in retries.allowed_methods
+        assert 'GET' in retries.allowed_methods
+
+    @responses.activate
+    def test_empty_trash_uses_long_timeout(self):
+        seen = {}
+
+        def callback(request):
+            return (200, {}, '')
+        responses.add_callback(responses.PUT, 'http://localhost:32400/library/sections/1/emptyTrash', callback=callback)
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token', timeout=10)
+        original = client.session.put
+
+        def put(*args, **kwargs):
+            seen['timeout'] = kwargs.get('timeout')
+            return original(*args, **kwargs)
+        client.session.put = put
+        assert client.empty_section_trash('1') is True
+        assert seen['timeout'] == plex_module.EMPTY_TRASH_TIMEOUT
+
+    @responses.activate
+    def test_trash_changing_between_pages(self):
+        url = 'http://localhost:32400/library/sections/1/all'
+        responses.add(responses.GET, url, json={'MediaContainer': {'totalSize': 3, 'Metadata': [{'ratingKey': '1'}, {'ratingKey': '2'}]}},
+                      match=[responses.matchers.query_param_matcher({'type': '1', 'trash': '1', 'includeGuids': '1',
+                             'X-Plex-Container-Start': '0', 'X-Plex-Container-Size': '2'})])
+        responses.add(responses.GET, url, json={'MediaContainer': {'totalSize': 4, 'Metadata': [{'ratingKey': '3'}]}},
+                      match=[responses.matchers.query_param_matcher({'type': '1', 'trash': '1', 'includeGuids': '1',
+                             'X-Plex-Container-Start': '2', 'X-Plex-Container-Size': '2'})])
+        client = plex_module.PlexClient('http://localhost:32400', 'test_token')
+        with pytest.raises(ValueError, match='changed while it was being listed'):
+            client.get_trashed_items('1', 'movie', page_size=2)

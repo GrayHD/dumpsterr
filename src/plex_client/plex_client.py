@@ -7,6 +7,8 @@ from urllib3.util.retry import Retry
 # Trash is tracked on playable items (movies and episodes), never on shows or seasons.
 TRASH_ITEM_TYPES = {'movie': 1, 'show': 4}
 TRASH_PAGE_SIZE = 200
+# emptyTrash is synchronous and can take a while on large libraries
+EMPTY_TRASH_TIMEOUT = 120
 
 
 def is_fully_trashed(item):
@@ -51,7 +53,9 @@ class PlexClient:
             total=max_retries,
             backoff_factor=1,  # Wait 1s, 2s, 4s between retries
             status_forcelist=[429, 500, 502, 503, 504],  # Retry on these HTTP status codes
-            allowed_methods=["GET", "PUT"]  # Retry safe methods
+            # Only GET is retried. emptyTrash (PUT) is destructive: retrying it after a timeout
+            # could remove items Plex trashed after Dumpsterr validated the library.
+            allowed_methods=["GET"]
         )
         
         # Create session with retry adapter
@@ -205,6 +209,8 @@ class PlexClient:
                 container = response.json().get('MediaContainer', {})
                 if 'totalSize' not in container:
                     raise ValueError(f"Plex did not report totalSize for the trash listing of section {section_key}")
+                if total is not None and int(container['totalSize']) != total:
+                    raise ValueError(f"Plex trash for section {section_key} changed while it was being listed")
                 total = int(container['totalSize'])
                 page = container.get('Metadata', [])
                 items.extend(page)
@@ -234,7 +240,7 @@ class PlexClient:
         """
         url = f"{self.base_url}/library/sections/{section_key}/emptyTrash"
         try:
-            response = self.session.put(url, headers=self.headers, timeout=self.timeout)
+            response = self.session.put(url, headers=self.headers, timeout=max(self.timeout, EMPTY_TRASH_TIMEOUT))
             response.raise_for_status()
             return response.status_code == 200
         except requests.exceptions.RequestException as e:

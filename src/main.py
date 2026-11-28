@@ -14,7 +14,7 @@ import filesystem
 import plex_client
 import webhook
 from observability import setup_logging, MetricsCollector
-from run_lock import RunLock
+from run_lock import RunLock, RunLockTimeout
 
 DEFAULT_MIN_FILES = 0
 DEFAULT_MIN_THRESHOLD = 90
@@ -111,10 +111,16 @@ def get_section_file_counts(all_media_info: list[dict], logger: logging.Logger) 
     return section_file_counts
 
 
-def _set_status(library: dict, status: str, reason: Optional[str] = None) -> bool:
-    """Record a library's outcome and return whether it counts as processed successfully."""
+def _set_status(library: dict, status: str, reason: Optional[str] = None, retry: bool = True) -> bool:
+    """Record a library's outcome and return whether it counts as processed successfully.
+
+    ``retry=False`` marks a deferral that cannot resolve on its own soon (for example an
+    entry waiting for a download), so webhook-triggered runs stop re-checking it until the
+    next event or scheduled run.
+    """
     library['status'] = status
     library['reason'] = reason
+    library['retry'] = retry
     return status in (STATUS_EMPTIED, STATUS_DRY_RUN)
 
 def process_library(plex: plex_client.PlexClient, library: dict, logger: logging.Logger, dry_run: bool = False) -> bool:
@@ -203,7 +209,7 @@ def run_cleanup(
     try:
         with RunLock():
             return _run_cleanup(config_data, logger, metrics_collector, library_names, trigger, run_details)
-    except TimeoutError as e:
+    except RunLockTimeout as e:
         logger.error(f'Skipping run: {e}')
         return 1, {}
 
@@ -286,6 +292,8 @@ def _run_cleanup(
             logger.error(f'Library "{library["name"]}" processing failed.')
             failed_libraries.append(library['name'])
         statuses[library['name']] = {'status': library['status'], 'reason': library['reason']}
+        if not library.get('retry', True):
+            statuses[library['name']]['retry'] = False
 
         # Record metrics if collector is provided
         if metrics_collector:
@@ -337,13 +345,34 @@ def main(config_data: dict, logger: Optional[logging.Logger] = None, metrics_col
     return exit_code
 
 
-def _webhook_cleanup(config_data: dict, logger: logging.Logger):
-    """Build the callback the webhook worker uses to run the pipeline for some libraries."""
+def _webhook_cleanup(logger: logging.Logger):
+    """Build the callback the webhook worker uses to run the pipeline for some libraries.
+
+    The configuration is reloaded for every run, so changes such as turning on
+    ``dry_run`` apply to webhook runs right away, just as they do to scheduled runs
+    (which start a new process each time). If it cannot be loaded, the run is skipped
+    rather than falling back to the configuration the server started with.
+    """
     def run(library_names: list[str], run_details: dict) -> dict[str, dict]:
+        try:
+            config_data = config.get_config()
+        except Exception as e:  # noqa: BLE001 - any load failure must skip the run
+            reason = f'config.yml could not be reloaded: {e}'
+            logger.error(f'Skipping webhook-triggered run: {reason}')
+            return {name: {'status': STATUS_FAILED, 'reason': reason, 'retry': False} for name in library_names}
         _, statuses = run_cleanup(config_data, logger, MetricsCollector(), library_names=library_names,
                                   trigger='webhook', run_details=run_details)
+        configured = {library['name'] for library in config_data.get('libraries', [])}
+        for name in library_names:
+            if name not in configured:
+                statuses[name] = {'status': STATUS_FAILED, 'reason': 'library is no longer configured', 'retry': False}
         return statuses
     return run
+
+
+def config_problems(config_data: dict) -> list[str]:
+    """Configuration problems that a restart cannot fix, checked before anything runs."""
+    return webhook.validate_settings(config_data)
 
 
 def cli_main(argv: Optional[list[str]] = None) -> int:
@@ -354,6 +383,8 @@ def cli_main(argv: Optional[list[str]] = None) -> int:
             ``--serve`` runs the long-running webhook server instead of a single run.
             ``--webhook-enabled`` only reports, via the exit code (0 = yes, 1 = no),
             whether the configuration enables the webhook server.
+            ``--check-config`` only validates the configuration and environment
+            (0 = valid, 1 = invalid, with the problems printed).
 
     Returns:
         Exit code: 0 for success, 1 for partial failures, 2 for complete failure.
@@ -368,6 +399,11 @@ def cli_main(argv: Optional[list[str]] = None) -> int:
 
     if '--webhook-enabled' in argv:
         return 0 if (config_data.get('webhook') or {}).get('enabled') else 1
+    if '--check-config' in argv:
+        problems = config_problems(config_data)
+        for problem in problems:
+            print(f'Configuration error: {problem}')
+        return 1 if problems else 0
 
     # Configure logging with optional JSON format and file rotation
     log_level = config_data.get('settings', {}).get('log_level', 'INFO')
@@ -382,7 +418,7 @@ def cli_main(argv: Optional[list[str]] = None) -> int:
     logger.debug(f'Configuration loaded: {config_data}')
 
     if '--serve' in argv:
-        return webhook.serve(config_data, logger, _webhook_cleanup(config_data, logger))
+        return webhook.serve(config_data, logger, _webhook_cleanup(logger))
 
     # Initialize metrics collector
     metrics_collector = MetricsCollector()

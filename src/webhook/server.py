@@ -19,6 +19,7 @@ import binascii
 import hmac
 import json
 import logging
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Iterable
@@ -36,24 +37,25 @@ logger = logging.getLogger(__name__)
 
 def is_authorized(headers, query: dict, token: str) -> bool:
     """Check the request credentials against ``token`` in constant time."""
+    # Compare raw bytes. Header values arrive decoded as latin-1, so encoding them back
+    # as latin-1 restores the bytes the client sent (UTF-8 for non-ASCII tokens).
     candidates = []
     auth = headers.get('Authorization', '')
     scheme, _, value = auth.partition(' ')
     if scheme.lower() == 'bearer':
-        candidates.append(value.strip())
+        candidates.append(value.strip().encode('latin-1'))
     elif scheme.lower() == 'basic':
         try:
-            decoded = base64.b64decode(value.strip(), validate=True).decode('utf-8')
-            candidates.append(decoded.partition(':')[2])
-        except (binascii.Error, UnicodeDecodeError):
+            candidates.append(base64.b64decode(value.strip(), validate=True).partition(b':')[2])
+        except (binascii.Error, ValueError):
             pass
     if headers.get('X-Api-Key'):
-        candidates.append(headers['X-Api-Key'])
+        candidates.append(headers['X-Api-Key'].encode('latin-1'))
     for key in ('token', 'apikey'):
-        candidates.extend(query.get(key, []))
+        candidates.extend(value.encode('utf-8') for value in query.get(key, []))
     expected = token.encode('utf-8')
     # Compare every candidate so the response time does not reveal which one matched
-    results = [hmac.compare_digest(c.encode('utf-8'), expected) for c in candidates]
+    results = [hmac.compare_digest(candidate, expected) for candidate in candidates]
     return any(results)
 
 
@@ -107,7 +109,7 @@ class _Handler(BaseHTTPRequestHandler):
                             [('WWW-Authenticate', 'Basic realm="dumpsterr"')])
             return
         length_header = self.headers.get('Content-Length')
-        if length_header is None or not length_header.isdigit():
+        if length_header is None or not re.fullmatch(r'[0-9]{1,10}', length_header.strip()):
             self._send_json(411, {'status': 'error', 'message': 'Content-Length is required'})
             return
         length = int(length_header)

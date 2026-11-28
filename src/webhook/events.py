@@ -112,6 +112,20 @@ def _positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def _set_deleted(event: WebhookEvent, body: dict, path: Optional[str]) -> None:
+    """Record a deleted file, unless it was deleted as part of an upgrade.
+
+    Radarr/Sonarr also send the upgrade's Download event, which lists the replaced
+    files and knows whether the new file kept the same name (then Plex never trashes
+    anything). The delete-for-upgrade event is only used to find the library.
+    """
+    reason = _get(body, 'deleteReason')
+    if isinstance(reason, str) and reason.lower() == 'upgrade':
+        event.hint_paths = _paths([path])
+    else:
+        event.removed_paths = _paths([path])
+
+
 def _file_path(file_obj: Any) -> Optional[str]:
     return _path(_get(file_obj, 'path'))
 
@@ -129,7 +143,7 @@ def _parse_radarr(body: dict, event_type: str) -> WebhookEvent:
         event.added_paths = _paths([_file_path(_get(body, 'movieFile'))])
         event.removed_paths = _paths([_file_path(f) for f in _list(_get(body, 'deletedFiles'), 'deletedFiles')])
     elif event_type == 'MovieFileDelete':
-        event.removed_paths = _paths([_file_path(_get(body, 'movieFile'))])
+        _set_deleted(event, body, _file_path(_get(body, 'movieFile')))
     elif event_type == 'MovieDelete':
         if not _get(body, 'deletedFiles'):
             event.ignored_reason = 'movie removed from Radarr without deleting files'
@@ -146,9 +160,11 @@ def _parse_sonarr(body: dict, event_type: str) -> WebhookEvent:
     series = _get(body, 'series')
     event = WebhookEvent('sonarr', event_type)
     for episode in _list(_get(body, 'episodes'), 'episodes'):
-        tvdb_id = _get(episode, 'tvdbId')
+        tvdb_id, tmdb_id = _get(episode, 'tvdbId'), _get(episode, 'tmdbId')
         if _positive_int(tvdb_id):
             event.guids.append(f'tvdb://{tvdb_id}')
+        if _positive_int(tmdb_id):  # not sent by Sonarr yet; used as soon as it is
+            event.guids.append(f'tmdb://{tmdb_id}')
         season, number = _get(episode, 'seasonNumber'), _get(episode, 'episodeNumber')
         if _positive_int(number) and (_positive_int(season) or (season == 0 and not isinstance(season, bool))):
             event.episodes.append((season, number))
@@ -159,7 +175,7 @@ def _parse_sonarr(body: dict, event_type: str) -> WebhookEvent:
         event.added_paths = _paths([_file_path(f) for f in files])
         event.removed_paths = _paths([_file_path(f) for f in _list(_get(body, 'deletedFiles'), 'deletedFiles')])
     elif event_type == 'EpisodeFileDelete':
-        event.removed_paths = _paths([_file_path(_get(body, 'episodeFile'))])
+        _set_deleted(event, body, _file_path(_get(body, 'episodeFile')))
     elif event_type == 'SeriesDelete':
         if not _get(body, 'deletedFiles'):
             event.ignored_reason = 'series removed from Sonarr without deleting files'
@@ -189,6 +205,8 @@ def _parse_generic(body: dict) -> WebhookEvent:
     if unknown:
         raise PayloadError(f'Unrecognized payload fields: {", ".join(sorted(unknown)[:5])}')
     names = _list(body.get('libraries'), 'libraries')
+    if 'libraries' in body and not names:
+        raise PayloadError('"libraries" must not be empty; send {} to target every library')
     if 'library' in body:
         names = [body['library']] + names
     if len(names) > MAX_LIBRARIES or not all(isinstance(n, str) and 0 < len(n) <= 256 for n in names):

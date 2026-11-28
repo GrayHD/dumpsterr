@@ -58,6 +58,21 @@ class TestAuthentication:
         assert 'WWW-Authenticate' in response.headers
         assert server.received == []
 
+    def test_non_ascii_token_in_headers(self):
+        token = 'tökén-with-ümlauts-123'  # non-ASCII token
+        received = []
+        srv = WebhookServer('127.0.0.1', 0, token, ['Movies'], received.append)
+        srv.start()
+        try:
+            url = f'http://127.0.0.1:{srv.port}/api/v1/trigger'
+            raw = token.encode('utf-8').decode('latin-1')  # how a UTF-8 header value arrives
+            for headers in ({'X-Api-Key': raw}, {'Authorization': f'Bearer {raw}'}):
+                assert requests.post(url, json={}, headers={k: v.encode('latin-1') for k, v in headers.items()},
+                                     timeout=5).status_code == 202
+            assert requests.post(url, json={}, params={'token': token}, timeout=5).status_code == 202
+        finally:
+            srv.stop()
+
     def test_token_is_never_logged(self, server, caplog):
         with caplog.at_level(logging.DEBUG):
             _post(server, headers={}, params={'token': TOKEN})
@@ -135,6 +150,17 @@ class TestEndpoint:
         data = b'{"library": "' + b'x' * MAX_BODY_BYTES + b'"}'
         response = requests.post(server.url + '/api/v1/trigger', data=data, headers={'X-Api-Key': TOKEN}, timeout=5)
         assert response.status_code == 413
+
+    @pytest.mark.parametrize('value', ['\u00b2', '-1', '1e3', ' '])
+    def test_malformed_content_length(self, server, value):
+        import http.client
+        conn = http.client.HTTPConnection('127.0.0.1', server.port, timeout=5)
+        conn.putrequest('POST', '/api/v1/trigger')
+        conn.putheader('X-Api-Key', TOKEN)
+        conn.putheader('Content-Length', value.encode('latin-1'))
+        conn.endheaders()
+        assert conn.getresponse().status == 411
+        conn.close()
 
     def test_missing_content_length(self, server):
         def chunks():

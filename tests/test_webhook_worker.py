@@ -290,6 +290,21 @@ class TestRetries:
         assert h.worker.pending_libraries() == []
         assert 'Scheduled runs will retry' in caplog.text
 
+    def test_non_retryable_deferral_is_not_rerun(self, caplog):
+        """A library held back until a download finishes is not re-run every few seconds."""
+        h = Harness()
+
+        def protected(libraries, details):
+            h.runs.append(libraries)
+            return {libraries[0]: {'status': 'deferred', 'reason': 'awaiting a download', 'retry': False}}
+        h.worker.run_cleanup = protected
+        h.submit({'library': 'Movies'})
+        with caplog.at_level(logging.INFO):
+            h.step(5)
+        assert h.step(60) is None
+        assert len(h.runs) == 1
+        assert 'The next webhook or scheduled run will check again' in caplog.text
+
     def test_failed_run_is_not_retried(self):
         h = Harness(statuses=['failed'])
         h.submit({'library': 'Movies'})
@@ -347,6 +362,15 @@ class TestSettings:
 
 
 class TestServe:
+    def test_validate_settings(self, monkeypatch):
+        from webhook import validate_settings
+        assert validate_settings({}) == []
+        monkeypatch.delenv('WEBHOOK_TOKEN', raising=False)
+        assert validate_settings({'webhook': {'enabled': True}}) == [
+            'WEBHOOK_TOKEN must be set when webhook.enabled is true']
+        monkeypatch.setenv('WEBHOOK_TOKEN', 'x' * 20)
+        assert validate_settings({'webhook': {'enabled': True, 'bogus': 1}})[0].startswith('invalid webhook configuration')
+
     def test_requires_enabled_and_token(self, monkeypatch):
         logger = logging.getLogger('test')
         assert serve({'webhook': {'enabled': False}}, logger, lambda *a: {}) == 1

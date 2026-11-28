@@ -270,8 +270,7 @@ class CleanupWorker:
                 pending.waiting_logged = True
                 self._schedule_retry(pending, now)
                 return
-        batch = list(pending.expectations)
-        details = {'webhook_events': len(batch), 'seconds_since_first_event': round(elapsed, 1)}
+        details = {'webhook_events': len(pending.expectations), 'seconds_since_first_event': round(elapsed, 1)}
         if final:
             logger.warning('[%s] Plex did not reflect the webhook changes within %ss; running cleanup anyway',
                            library, self.settings.retry_window_seconds)
@@ -286,6 +285,10 @@ class CleanupWorker:
             logger.info('[%s] Webhook cleanup finished (%s) %.1fs after the first event', library, status, elapsed)
         elif status == 'failed':
             logger.error('[%s] Webhook cleanup failed: %s. Scheduled runs will retry.', library, reason)
+        elif result.get('retry') is False:
+            # e.g. an entry waiting for a download: re-running every few seconds cannot help
+            logger.info('[%s] Cleanup deferred: %s. The next webhook or scheduled run will check again.',
+                        library, reason)
         elif final:
             logger.warning('[%s] Cleanup still deferred after %ss (%s). Scheduled runs will retry.',
                            library, self.settings.retry_window_seconds, reason)
@@ -294,13 +297,8 @@ class CleanupWorker:
             retire = False
             self._schedule_retry(pending, self.clock())
         if retire:
-            remaining = [e for e in pending.expectations if e not in batch]
-            if remaining:
-                pending.expectations = remaining
-                pending.waiting_logged = False
-                pending.next_attempt = max(self.clock(), max(e.received for e in remaining) + self.settings.debounce_seconds)
-            else:
-                del self._pending[library]
+            # Events that arrived during the run are still in the inbox; they start a new request.
+            del self._pending[library]
 
     def process(self, now: Optional[float] = None) -> Optional[float]:
         """Run one iteration: take new events, attempt due libraries.

@@ -29,8 +29,16 @@ echo "Permissions set. Running as dumpsterr user (UID 1000)..."
 
 # Run dumpsterr immediately on startup
 # Using -u flag for unbuffered output to ensure logs are immediately visible
-echo "Running dumpsterr on startup..."
 cd /app
+
+# Stop on configuration errors before running anything: restarting would not fix them,
+# and a container that stays up would only fail every scheduled run.
+if ! gosu dumpsterr /usr/local/bin/python src/main.py --check-config; then
+    echo "ERROR: Invalid configuration. Fix config.yml or the environment, then restart the container."
+    exit 1
+fi
+
+echo "Running dumpsterr on startup..."
 
 # "|| EXIT_CODE=$?" stops "set -e" from exiting before the exit code is handled below
 EXIT_CODE=0
