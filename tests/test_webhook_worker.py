@@ -392,3 +392,22 @@ class TestServe:
             stop.set()
             thread.join(5)
         assert not thread.is_alive()
+
+
+class TestReviewFixes:
+    def test_identical_events_are_separate_requests(self):
+        """Two identical events at the same instant must not be merged into one by equality."""
+        h = Harness()
+        h.submit({'library': 'Movies'})
+        h.submit({'library': 'Movies'})
+        h.step(0)
+        pending = h.worker._pending['Movies']
+        assert len(pending.expectations) == 2
+        assert pending.expectations[0] != pending.expectations[1]
+
+    def test_serve_reports_missing_plex_settings(self, monkeypatch, caplog):
+        monkeypatch.setenv('WEBHOOK_TOKEN', 'a-long-enough-test-token')
+        monkeypatch.delenv('PLEX_URL', raising=False)
+        with caplog.at_level(logging.ERROR):
+            assert serve({'webhook': {'enabled': True}}, logging.getLogger('test'), lambda *a: {}) == 1
+        assert 'PLEX_URL and PLEX_TOKEN must be set' in caplog.text

@@ -55,7 +55,7 @@ class WebhookSettings:
         return settings
 
 
-@dataclass
+@dataclass(eq=False)  # compared by identity: two identical events are still two requests
 class _Expectation:
     """What one event should look like in one library's Plex trash, in Plex paths."""
     event: WebhookEvent

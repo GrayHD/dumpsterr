@@ -43,7 +43,11 @@ def serve(config_data: dict, logger: logging.Logger, run_cleanup: Callable[[list
         logger.warning(f'WEBHOOK_TOKEN is shorter than {MIN_TOKEN_LENGTH} characters; use a long random value.')
 
     library_names = [library['name'] for library in config_data.get('libraries', [])]
-    plex = plex_client.PlexClient(base_url=os.getenv('PLEX_URL'), token=os.getenv('PLEX_TOKEN'))
+    try:
+        plex = plex_client.PlexClient(base_url=os.getenv('PLEX_URL'), token=os.getenv('PLEX_TOKEN'))
+    except ValueError as e:
+        logger.error(f'PLEX_URL and PLEX_TOKEN must be set for the webhook server ({e}).')
+        return 1
     worker = CleanupWorker(settings, plex, library_names, run_cleanup)
     try:
         server = WebhookServer(settings.host, settings.port, token, library_names, worker.submit)
