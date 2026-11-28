@@ -155,9 +155,13 @@ class TestRunCleanup:
         assert statuses['TV Shows']['status'] == 'emptied'
         plex.empty_section_trash.assert_called_once_with('2')
 
-    def test_plex_error_fails_only_that_library(self, mock_plex_class, test_files_dir, plex_env):
+    @pytest.mark.parametrize('method, second_result', [
+        ('get_library_size', 5),
+        ('is_library_section_refreshing', False),
+    ])
+    def test_plex_error_fails_only_that_library(self, mock_plex_class, test_files_dir, plex_env, method, second_result):
         plex = _mock_plex(sections={'Movies': '1', 'TV Shows': '2'})
-        plex.is_library_section_refreshing.side_effect = [requests.exceptions.ConnectionError('boom'), False]
+        getattr(plex, method).side_effect = [requests.exceptions.ConnectionError('boom'), second_result]
         mock_plex_class.return_value = plex
         config_data = {'libraries': [
             {'name': 'Movies', 'path': test_files_dir, 'min_threshold': 0},
@@ -169,6 +173,7 @@ class TestRunCleanup:
         assert exit_code == 1
         assert statuses['Movies'] == {'status': 'failed', 'reason': 'boom'}
         assert statuses['TV Shows']['status'] == 'emptied'
+        plex.empty_section_trash.assert_called_once_with('2')
 
     def test_dry_run_setting(self, mock_plex_class, test_files_dir, plex_env):
         plex = _mock_plex()

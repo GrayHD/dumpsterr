@@ -76,13 +76,13 @@ def get_section_media_counts(plex: plex_client.PlexClient, sections: dict[str, s
     Returns:
         Mapping of section names to their media counts.
     """
-    section_media_counts = dict()
-    # ex: Section: Movies, Key: 1, Media Count: 1200
-    for section, key in sections.items():
-        media_count = plex.get_library_size(key)
-        section_media_counts[section] = media_count
-        logger.info(f'Plex Section: {section}, Size: {media_count}')
-    return section_media_counts
+    return {section: _get_section_media_count(plex, section, key, logger) for section, key in sections.items()}
+
+
+def _get_section_media_count(plex: plex_client.PlexClient, section: str, key: str, logger: logging.Logger) -> int:
+    media_count = plex.get_library_size(key)
+    logger.info(f'Plex Section: {section}, Size: {media_count}')
+    return media_count
 
 
 def get_section_file_counts(all_media_info: list[dict], logger: logging.Logger) -> dict[str, int]:
@@ -250,13 +250,6 @@ def _run_cleanup(
     sections = plex.get_library_sections()
     logger.debug(f'Plex library sections: {sections}')
 
-    # Get media counts for each configured Plex section
-    configured_sections = {
-        library['name']: sections[library['name']]
-        for library in all_media_info if library['name'] in sections
-    }
-    section_media_counts = get_section_media_counts(plex, configured_sections, logger)
-
     # Get file counts for each configured library path or path array
     section_file_counts = get_section_file_counts(all_media_info, logger)
 
@@ -267,16 +260,15 @@ def _run_cleanup(
     statuses = {}
 
     for library in all_media_info:
-        library['file_count'] = section_file_counts.get(library['name'], 0)
-        library['media_count'] = section_media_counts.get(library['name'], 0)
-        library['section_key'] = sections.get(library['name'])
-
-        # Calculate actual percentage for metrics
-        expected_media_count = library['media_count']
-        actual_file_count = library['file_count']
-        actual_percentage = (actual_file_count / expected_media_count * 100) if expected_media_count > 0 else 0
+        section_name = library['name']
+        section_key = sections.get(section_name)
+        library['file_count'] = section_file_counts.get(section_name, 0)
+        library['media_count'] = 0
+        library['section_key'] = section_key
 
         try:
+            if section_key is not None:
+                library['media_count'] = _get_section_media_count(plex, section_name, section_key, logger)
             success = process_library(plex, library, logger, dry_run=dry_run)
         except (requests.exceptions.RequestException, ValueError) as e:
             logger.error(f'Error while processing library "{library["name"]}": {e}')
@@ -297,6 +289,9 @@ def _run_cleanup(
 
         # Record metrics if collector is provided
         if metrics_collector:
+            expected_media_count = library['media_count']
+            actual_file_count = library['file_count']
+            actual_percentage = (actual_file_count / expected_media_count * 100) if expected_media_count > 0 else 0
             metrics_collector.add_library_result(
                 name=library['name'],
                 success=success,
