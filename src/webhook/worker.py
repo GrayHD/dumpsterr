@@ -17,6 +17,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
+from math import isfinite
 from typing import Callable, Optional
 
 from plex_client import is_fully_trashed
@@ -41,15 +42,18 @@ class WebhookSettings:
     retry_interval_seconds: float = 60
     retry_window_seconds: float = 900
     path_mappings: list = field(default_factory=list)
+    delay_seconds: float = 0
 
     @classmethod
     def from_config(cls, config_data: dict) -> 'WebhookSettings':
         """Build settings from the loaded configuration.
 
         Raises:
-            ValueError: If the retry windows are inconsistent.
+            ValueError: If the delay is invalid or the retry windows are inconsistent.
         """
         settings = cls(**(config_data.get('webhook') or {}))
+        if not isfinite(settings.delay_seconds) or settings.delay_seconds < 0:
+            raise ValueError('webhook.delay_seconds must be a finite, non-negative number')
         if settings.retry_window_seconds < settings.fast_retry_window_seconds:
             raise ValueError('webhook.retry_window_seconds must be at least webhook.fast_retry_window_seconds')
         return settings
@@ -210,6 +214,8 @@ class CleanupWorker:
                 cap = pending.first_received + max(self.settings.debounce_seconds,
                                                    self.settings.fast_retry_window_seconds)
                 pending.next_attempt = min(received + self.settings.debounce_seconds, max(cap, now))
+                if self.settings.delay_seconds:
+                    pending.next_attempt = max(pending.next_attempt, self._retry_window_start(pending))
                 logger.info('[%s] Cleanup queued: %s', library, event.describe())
 
     # -- readiness ----------------------------------------------------------
@@ -249,8 +255,15 @@ class CleanupWorker:
 
     # -- processing ----------------------------------------------------------
 
+    def _retry_window_start(self, pending: _Pending) -> float:
+        if self.settings.delay_seconds:
+            # Expectations are appended in receipt order. Give the newest event time to settle
+            # and a full readiness window even if it joined a batch that was already retrying.
+            return pending.expectations[-1].received + self.settings.delay_seconds
+        return pending.first_received
+
     def _schedule_retry(self, pending: _Pending, now: float) -> None:
-        elapsed = now - pending.first_received
+        elapsed = now - self._retry_window_start(pending)
         interval = (self.settings.fast_retry_interval_seconds
                     if elapsed < self.settings.fast_retry_window_seconds
                     else self.settings.retry_interval_seconds)
@@ -258,7 +271,7 @@ class CleanupWorker:
 
     def _attempt(self, library: str, pending: _Pending, now: float) -> None:
         elapsed = now - pending.first_received
-        final = elapsed >= self.settings.retry_window_seconds
+        final = now - self._retry_window_start(pending) >= self.settings.retry_window_seconds
         if not final:
             try:
                 waiting = self._waiting_for(library, pending.expectations)

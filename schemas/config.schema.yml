@@ -77,6 +77,11 @@ properties:
         default: 8080
         minimum: 1
         maximum: 65535
+      delay_seconds:
+        type: number
+        description: Minimum time to wait after the latest webhook for a library before checking Plex readiness. Runs concurrently with debounce.
+        default: 0
+        minimum: 0
       debounce_seconds:
         type: number
         description: Wait this long after the last event for a library before checking Plex, to coalesce bursts
@@ -89,7 +94,7 @@ properties:
         minimum: 1
       fast_retry_window_seconds:
         type: number
-        description: How long after the first event to re-check at the fast interval
+        description: How long to re-check at the fast interval. Starts after the configured delay, or at the first event when delay_seconds is zero.
         default: 120
         minimum: 0
       retry_interval_seconds:
@@ -99,7 +104,7 @@ properties:
         minimum: 1
       retry_window_seconds:
         type: number
-        description: Give up waiting for Plex this long after the first event; scheduled runs take over
+        description: How long to wait for Plex before the final attempt. Starts after the configured delay, or at the first event when delay_seconds is zero.
         default: 900
         minimum: 0
       path_mappings:

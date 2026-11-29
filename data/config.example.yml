@@ -32,6 +32,7 @@ settings:
 # webhook:
 #   enabled: true
 #   port: 8080
+#   delay_seconds: 10         # optional wait for the scanner and Plex (default 0)
 #   path_mappings:            # only if Radarr/Sonarr see your media under other paths than Plex
 #     - from: /movies         # path as Radarr/Sonarr report it
 #       to: /data/movies      # the same folder as Plex sees it

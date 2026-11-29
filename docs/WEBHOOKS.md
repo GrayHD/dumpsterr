@@ -20,22 +20,26 @@ trash listing:
 | Event | Waits until |
 |---|---|
 | Upgrade or replacement (new file, old file deleted) | Plex lists the old file as trashed |
-| Upgrade keeping the same file name | No wait (nothing is trashed) |
+| Upgrade keeping the same file name | Configured delay and debounce only |
 | Import of a movie/episode that Plex had fully trashed | Plex attaches the new file to the existing entry |
 | File deleted | Plex lists the file as trashed |
 | Movie or series deleted (with files) | Plex lists files in that folder as trashed |
-| Rename, Autopulse batch, manual request | No wait |
+| Rename, Autopulse batch, manual request | Configured delay and debounce only |
 | Any event while Plex is scanning the library | The scan ends |
 
-Events for the same library are coalesced: each event restarts a short debounce
-(`debounce_seconds`), capped at the fast retry window so a stream of imports cannot delay
-cleanup indefinitely. Until Plex reflects every queued event, Dumpsterr re-checks every
-`fast_retry_interval_seconds` during the first `fast_retry_window_seconds`, then every
-`retry_interval_seconds`. If Plex still hasn't reflected the changes after
-`retry_window_seconds`, Dumpsterr runs the pipeline once anyway and leaves anything else
-to scheduled runs. A run that is *deferred* (for example because Plex started scanning) is
-retried on the same schedule; a run that *fails* a safety check is not retried until the
-next scheduled run.
+Events for the same library are coalesced with `debounce_seconds`. The debounce is capped at
+the fast retry window. Use `delay_seconds` to give your scanner and Plex a minimum amount of
+time after the latest webhook. The delay and debounce overlap. For example, a 10-second delay
+and a 5-second debounce normally give a 10-second wait. The HTTP response is sent when the
+event is queued.
+
+Until Plex reflects every queued event, Dumpsterr re-checks every `fast_retry_interval_seconds`
+during the first `fast_retry_window_seconds`, then every `retry_interval_seconds`. When a
+delay is configured, these windows start when the latest event's delay ends. With the default
+delay of zero, they start at the first event. If Plex still hasn't reflected the changes after
+`retry_window_seconds`, Dumpsterr runs the pipeline once and leaves anything else to scheduled
+runs. A deferred run, for example while Plex is scanning, is retried on the same schedule. A
+failed safety check is handled by the next scheduled run.
 
 These checks only decide **when** to run. Safety always comes from the validation pipeline.
 
@@ -46,6 +50,7 @@ webhook:
   enabled: true
   host: 0.0.0.0                     # interface to listen on
   port: 8080
+  delay_seconds: 0                   # minimum wait after the latest webhook for each library
   debounce_seconds: 5
   fast_retry_interval_seconds: 5
   fast_retry_window_seconds: 120
@@ -144,6 +149,9 @@ webhooks:
 Autopulse's `processed` event means the scan was *requested*, not finished, so Dumpsterr treats
 it as a trigger for the libraries containing those files and still waits for Plex. Arr webhooks
 carry more information and are preferred; you don't need both.
+
+If Autopulse waits 5 seconds before asking Plex to scan, try `webhook.delay_seconds: 10` to
+give it time to request the scan and let Plex pick up the new file.
 
 Do **not** enable Autopulse's own Plex `empty_trash` option alongside Dumpsterr: it empties the
 whole library's trash after every scan without any of Dumpsterr's safety checks.
