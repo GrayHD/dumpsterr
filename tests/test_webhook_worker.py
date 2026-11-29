@@ -105,6 +105,20 @@ class TestCoalescing:
         h.step(0)
         assert len(h.runs) == 1
 
+    def test_latest_event_keeps_its_delay_after_debounce_cap(self):
+        h = Harness(delay_seconds=10, fast_retry_window_seconds=7)
+        h.submit({'library': 'Movies'})
+        h.submit({'library': 'TV Shows'})
+        h.step(8)
+        h.submit({'library': 'Movies'})
+
+        assert h.step(2) == 1018
+        assert [r[0] for r in h.runs] == [['TV Shows']]
+        h.step(7)
+        assert len(h.runs) == 1
+        h.step(1)
+        assert h.runs[-1] == (['Movies'], {'webhook_events': 2, 'seconds_since_first_event': 18})
+
     def test_generic_request_targets_all_libraries(self):
         h = Harness()
         h.submit({})
@@ -129,6 +143,19 @@ class TestCoalescing:
 
 
 class TestReadiness:
+    def test_autopulse_delay_gives_plex_time_to_start_scanning(self):
+        h = Harness(delay_seconds=10)
+        h.submit(payloads.autopulse_batch(('processed', [f'{BBB}/new.mkv'])))
+
+        assert h.step(5) == 1010
+        assert not h.runs
+        h.plex.sections['Movies']['refreshing'] = True
+        assert h.step(5) == 1015
+        assert not h.runs
+        h.plex.sections['Movies']['refreshing'] = False
+        h.step(5)
+        assert [r[0] for r in h.runs] == [['Movies']]
+
     def test_upgrade_waits_for_plex_to_trash_old_file(self):
         h = Harness()
         h.submit(payloads.radarr_download())
@@ -253,6 +280,20 @@ class TestReadiness:
 
 
 class TestRetries:
+    def test_retry_window_starts_after_latest_configured_delay(self):
+        h = Harness(delay_seconds=10, fast_retry_window_seconds=5, retry_window_seconds=8)
+        h.submit(payloads.radarr_file_delete())
+        assert h.step(10) == 1015
+        assert not h.runs
+
+        h.step(4)
+        h.submit({'library': 'Movies'})
+        assert h.step(10) == 1029
+        assert not h.runs
+        h.plex.trash['1'] = [trashed_movie((f'{BBB}/Big Buck Bunny (2008).mkv', True))]
+        h.step(5)
+        assert [r[0] for r in h.runs] == [['Movies']]
+
     def test_fast_then_slow_retries_then_final_run(self):
         h = Harness()
         h.submit(payloads.radarr_file_delete())  # Plex never trashes the file
@@ -355,6 +396,12 @@ class TestSettings:
         settings = WebhookSettings.from_config({})
         assert (settings.enabled, settings.port, settings.debounce_seconds, settings.retry_window_seconds) == (
             False, 8080, 5, 900)
+        assert settings.delay_seconds == 0
+
+    @pytest.mark.parametrize('delay', [-1, float('inf'), float('nan')])
+    def test_invalid_delay(self, delay):
+        with pytest.raises(ValueError, match='delay_seconds'):
+            WebhookSettings.from_config({'webhook': {'delay_seconds': delay}})
 
     def test_inconsistent_windows(self):
         with pytest.raises(ValueError, match='retry_window_seconds'):
@@ -378,7 +425,7 @@ class TestServe:
         assert serve({'webhook': {'enabled': True}}, logger, lambda *a: {}) == 1
 
     def test_end_to_end(self, monkeypatch):
-        """A real HTTP request is queued, debounced and runs the pipeline callback."""
+        """A real HTTP request is acknowledged before the delay and then runs the callback."""
         monkeypatch.setenv('WEBHOOK_TOKEN', 'a-long-enough-test-token')
         monkeypatch.setenv('PLEX_URL', 'http://plex.invalid:32400')
         monkeypatch.setenv('PLEX_TOKEN', 'test')
@@ -397,7 +444,8 @@ class TestServe:
             s.bind(('127.0.0.1', 0))
             port = s.getsockname()[1]
         config_data = {'libraries': [{'name': 'Movies', 'path': '/x'}],
-                       'webhook': {'enabled': True, 'host': '127.0.0.1', 'port': port, 'debounce_seconds': 0}}
+                       'webhook': {'enabled': True, 'host': '127.0.0.1', 'port': port,
+                                   'delay_seconds': 2, 'debounce_seconds': 0}}
         stop = threading.Event()
         thread = threading.Thread(target=serve, args=(config_data, logging.getLogger('test'), run_cleanup, stop))
         thread.start()
@@ -405,7 +453,7 @@ class TestServe:
             for _ in range(50):
                 try:
                     response = requests.post(f'http://127.0.0.1:{port}/api/v1/trigger', json={'library': 'Movies'},
-                                             headers={'X-Api-Key': 'a-long-enough-test-token'}, timeout=2)
+                                             headers={'X-Api-Key': 'a-long-enough-test-token'}, timeout=1)
                     break
                 except requests.exceptions.ConnectionError:
                     threading.Event().wait(0.1)
