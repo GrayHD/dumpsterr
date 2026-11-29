@@ -226,11 +226,19 @@ class TestMovieDecisions:
         assert protection(arr).check(FakePlex(trash=[])).safe
         assert arr.calls == []
 
-    def test_summary_counts_protected_entries(self):
-        plex = FakePlex(trash=[movie_item(rating_key='1'), movie_item(rating_key='2'), movie_item(rating_key='3')])
-        check = protection(FakeArr(movies=[radarr_movie()])).check(plex)
+    def test_summary_counts_protected_entries(self, caplog):
+        plex = FakePlex(trash=[
+            {**movie_item(rating_key='1'), 'editionTitle': 'Extended Edition'},
+            movie_item(rating_key='2'),
+            movie_item(rating_key='3'),
+        ])
+        with caplog.at_level(logging.INFO):
+            check = protection(FakeArr(movies=[radarr_movie()])).check(plex)
         assert check.reason.startswith('3 entries awaiting replacement')
         assert check.reason.endswith('and 2 more')
+        assert 'Protecting "Tears of Steel" (2012) [Extended Edition] (Plex ID 1)' in caplog.text
+        assert 'Protecting "Tears of Steel" (2012) (Plex ID 2)' in caplog.text
+        assert 'Protecting "Tears of Steel" (2012) (Plex ID 3)' in caplog.text
 
 
 class TestMaxProtection:

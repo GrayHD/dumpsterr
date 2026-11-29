@@ -424,6 +424,12 @@ def _label(item: dict) -> str:
     if item.get('type') == 'episode' or item.get('grandparentTitle'):
         season, number = item.get('parentIndex'), item.get('index')
         code = f'S{season:02d}E{number:02d}' if isinstance(season, int) and isinstance(number, int) else ''
-        return f'"{item.get("grandparentTitle")}" {code}'.strip()
-    year = f' ({item.get("year")})' if item.get('year') else ''
-    return f'"{item.get("title")}"{year}'
+        label = f'"{item.get("grandparentTitle")}" {code}'.strip()
+    else:
+        year = f' ({item.get("year")})' if item.get('year') else ''
+        label = f'"{item.get("title")}"{year}'
+        if edition := item.get('editionTitle'):
+            label += f' [{edition}]'
+    if rating_key := item.get('ratingKey'):
+        label += f' (Plex ID {rating_key})'
+    return label

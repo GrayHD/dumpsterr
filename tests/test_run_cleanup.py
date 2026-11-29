@@ -75,12 +75,13 @@ class TestProcessLibraryStatus:
 
     def test_dry_run_never_empties_trash(self, test_files_dir, caplog):
         plex = _mock_plex()
-        library = _library(test_files_dir)
+        library = _library(test_files_dir, name='TV Shows', file_count=783, media_count=782)
         with caplog.at_level(logging.INFO):
             result = main_module.process_library(plex, library, logging.getLogger('test'), dry_run=True)
         assert result is True
         assert library['status'] == main_module.STATUS_DRY_RUN
         plex.empty_section_trash.assert_not_called()
+        assert '783 filesystem entries / 782 Plex library items, 100.13%' in caplog.text
         assert 'Trash would be emptied' in caplog.text
 
     def test_dry_run_still_runs_safety_checks(self, test_files_dir):

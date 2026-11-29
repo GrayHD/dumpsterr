@@ -83,7 +83,7 @@ def get_section_media_counts(plex: plex_client.PlexClient, sections: dict[str, s
 
 def _get_section_media_count(plex: plex_client.PlexClient, section: str, key: str, logger: logging.Logger) -> int:
     media_count = plex.get_library_size(key)
-    logger.info(f'Plex Section: {section}, Size: {media_count}')
+    logger.info(f'Plex reported {media_count} library items for "{section}".')
     return media_count
 
 
@@ -147,21 +147,25 @@ def process_library(plex: plex_client.PlexClient, library: dict, logger: logging
         logger.error(f'One or more directories for library "{library["name"]}" are invalid or inaccessible.')
         return _set_status(library, STATUS_FAILED, 'Directories are invalid or inaccessible')
     logger.info(f'All directories for library "{library["name"]}" are valid and accessible.')
-    # Minimum file counts
-    if library.get('file_count', -1) < library.get('min_files', DEFAULT_MIN_FILES):
-        logger.error(f'File counts for library "{library["name"]}" are not met (actual {library.get("file_count", -1)}, minimum {library.get("min_files", DEFAULT_MIN_FILES)}).')
+    section_name = library['name']
+    # Minimum number of top-level filesystem entries
+    min_files = library.get('min_files', DEFAULT_MIN_FILES)
+    filesystem_entries = library.get('file_count', -1)
+    if filesystem_entries < min_files:
+        logger.error(f'Library "{section_name}" has {filesystem_entries} top-level filesystem entries, below the minimum of {min_files}.')
         return _set_status(library, STATUS_FAILED, 'Minimum file count not met')
-    logger.info(f'File counts for library "{library["name"]}" are met (actual {library.get("file_count", -1)}, minimum {library.get("min_files", DEFAULT_MIN_FILES)}).')
+    logger.info(f'Library "{section_name}" has {filesystem_entries} top-level filesystem entries (minimum {min_files}).')
     # Minimum file count thresholds
     expected_media_count = library.get('media_count', 0)
     actual_file_count = library.get('file_count', 0)
     min_threshold = library.get('min_threshold', DEFAULT_MIN_THRESHOLD)
     actual_percentage = (actual_file_count / expected_media_count * 100) if expected_media_count > 0 else 0
+    count_summary = (f'{actual_file_count} filesystem entries / {expected_media_count} Plex library items, '
+                     f'{actual_percentage:.2f}% of Plex count, minimum {min_threshold}%')
     if actual_percentage < min_threshold:
-        logger.error(f'File count thresholds for library "{library["name"]}" are not met (actual {actual_percentage:.2f}%, minimum {min_threshold}%).')
+        logger.error(f'Library "{section_name}" failed the count threshold ({count_summary}).')
         return _set_status(library, STATUS_FAILED, 'File count threshold not met')
-    logger.info(f'File count thresholds for library "{library["name"]}" are met (actual {actual_percentage:.2f}%, minimum {min_threshold}%).')
-    section_name = library['name']
+    logger.info(f'Library "{section_name}" passed the count threshold ({count_summary}).')
     section_key = library['section_key']
     if not section_key:
         logger.error(f'Section "{section_name}" not found in Plex library sections.')

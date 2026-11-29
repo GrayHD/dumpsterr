@@ -31,7 +31,7 @@ If anything is protected, that library is **deferred** (not failed): its trash i
 alone and the reason is logged, for example:
 
 ```
-[Movies] Protecting "Tears of Steel" (2012): monitored in radarr and awaiting a replacement
+[Movies] Protecting "Tears of Steel" (2012) (Plex ID 10): monitored in radarr and awaiting a replacement
 Replacement protection is deferring trash emptying for library "Movies": 1 entry awaiting replacement: ...
 ```
 

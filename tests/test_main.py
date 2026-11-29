@@ -150,7 +150,7 @@ class TestGetSectionMediaCounts:
                 logger
             )
         
-        assert 'Plex Section: Movies, Size: 100' in caplog.text
+        assert 'Plex reported 100 library items for "Movies"' in caplog.text
 
 
 class TestGetSectionFileCounts:

@@ -32,7 +32,7 @@ Dumpsterr validates filesystem state before allowing Plex to empty trash:
 - Checks directory accessibility
 - Verifies minimum file counts
 - Follows symlinks (see [details](#using-symlinked-media-libraries))
-- Confirms file count thresholds are within an acceptable range: `if (files on disk / media in library) > minimum threshold in config`
+- Compares the number of top-level filesystem entries with the Plex library item count. For TV, this compares show folders with show entries.
 - Verifies the library is not currently being scanned (the library is deferred and retried later)
 - Only empties trash when **all** validations pass for a library
 - Optional dry-run mode that runs every check without emptying anything
